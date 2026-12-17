@@ -369,6 +369,12 @@ const commands: Record<string, Command> = {
         process.once("SIGTERM", resolve);
       });
       await started.close();
+      // Work still in flight, a model call or a send, must not hold the process up: its intent is journaled,
+      // and the next start resumes it or fails it. Unref'd, so a clean stop exits at once without it.
+      setTimeout(() => {
+        process.stderr.write("byrote server stopped with work in flight: the next start picks it up from the journal\n");
+        process.exit(0);
+      }, 2_000).unref();
       return 0;
     },
   },

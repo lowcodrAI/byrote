@@ -76,6 +76,12 @@ export class Platform {
   private readonly perTenant = new Map<string, Slots>();
   private readonly total: Slots;
   private timers: NodeJS.Timeout[] = [];
+  // Set by close(). Work that was already on its way, a worker starting or a delivery, is waited for, and nothing new starts.
+  private closed = false;
+  private readonly pending = new Set<Promise<unknown>>();
+  // One worker per tenant: a second start while one is on its way joins it, or the first would run on, unstopped.
+  private readonly starting = new Map<string, Promise<void>>();
+  private syncing = false;
   private delivering = false;
 
   private constructor(readonly db: Db, private readonly base: Config, private readonly options: PlatformOptions) {
@@ -121,6 +127,7 @@ export class Platform {
 
   /** Opens the tenant on first use. A tenant comes into being when it is first named. */
   tenant(id: string): Promise<Byrote> {
+    if (this.closed) return Promise.reject(new ByroteError("STATE", "byrote server is shutting down"));
     if (!TENANT_ID.test(id)) return Promise.reject(new ByroteError("NOT_FOUND", `there is no tenant called ${id}`));
     let open = this.tenants.get(id);
     if (!open) {
@@ -148,13 +155,16 @@ export class Platform {
   /** Fires every tenant's triggers, resumes their runs, applies retention, delivers events. */
   async startWorkers(): Promise<void> {
     await this.syncWorkers();
-    this.timers.push(setInterval(() => void this.syncWorkers().catch(() => undefined), 5_000));
-    this.timers.push(setInterval(() => void this.deliver().catch(() => undefined), 500));
+    this.timers.push(setInterval(() => void this.track(this.syncWorkers()).catch(() => undefined), 5_000));
+    this.timers.push(setInterval(() => void this.track(this.deliver()).catch(() => undefined), 500));
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     for (const timer of this.timers) clearInterval(timer);
     this.timers = [];
+    // A worker that was starting when the signal came is stopped with the others, not left running on a closed pool.
+    await Promise.allSettled([...this.pending]);
     await Promise.allSettled([...this.workers.values()].map((worker) => worker.stop()));
     this.workers.clear();
     const open = [...this.tenants.values()];
@@ -258,10 +268,36 @@ export class Platform {
   }
 
   private async syncWorkers(): Promise<void> {
+    // A sync slower than its interval must not run beside the next one.
+    if (this.syncing) return;
+    this.syncing = true;
+    try {
+      await this.syncTenants();
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  private async syncTenants(): Promise<void> {
     for (const tenant of await Store.tenants(this.db)) if (!this.workers.has(tenant)) await this.startWorker(tenant).catch((error: Error) => this.options.onEvent?.(tenant, { type: "error", message: error.message }));
   }
 
-  private async startWorker(tenant: string): Promise<void> {
+  private track<T>(work: Promise<T>): Promise<T> {
+    this.pending.add(work);
+    void work.catch(() => undefined).finally(() => this.pending.delete(work));
+    return work;
+  }
+
+  private startWorker(tenant: string): Promise<void> {
+    const already = this.starting.get(tenant);
+    if (already) return already;
+    const start = this.track(this.armWorker(tenant)).finally(() => this.starting.delete(tenant));
+    this.starting.set(tenant, start);
+    return start;
+  }
+
+  private async armWorker(tenant: string): Promise<void> {
+    if (this.closed || this.workers.has(tenant)) return;
     const project = await this.tenant(tenant);
     const worker = await project.worker((event) => this.options.onEvent?.(tenant, event));
     this.workers.set(tenant, worker);
@@ -279,6 +315,8 @@ export class Platform {
       for (const tenant of await Store.tenants(this.db)) {
         const store = this.store(tenant);
         for (const due of await store.dueEvents()) {
+          // An undelivered event stays due: the next process sends it.
+          if (this.closed) return sent;
           const reply = await postCallback(callback, { type: "event", id: due.id, tenant, event: due.event, ...(due.body as Record<string, Json>) }, 10_000).catch(() => null);
           const ok = reply !== null && reply.status >= 200 && reply.status < 300;
           await store.settleEvent(due.id, ok, due.attempts + 1);

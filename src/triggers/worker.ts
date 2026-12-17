@@ -42,6 +42,8 @@ export class Worker {
 
   async start(port?: number): Promise<number | null> {
     await this.refresh();
+    // Stopped while it was loading: arm nothing, or a timer would outlive stop() and keep the process up.
+    if (this.stopping) return null;
     this.every(RELOAD_MS, () => this.refresh());
     this.every(SWEEP_MS, async () => void (await this.deps.runtime.sweep()));
     const prune = async () => {
@@ -49,6 +51,7 @@ export class Worker {
       if (removed.runs || removed.traces) this.emit({ type: "pruned", message: `${removed.runs} runs, ${removed.steps} steps, ${removed.traces} traces` });
     };
     await prune();
+    if (this.stopping) return null;
     this.every(DAY_MS, prune);
     if (port === undefined) return null;
     this.http = createServer((req, res) => {
@@ -64,7 +67,11 @@ export class Worker {
   async stop(): Promise<void> {
     this.stopping = true;
     for (const timer of this.timers) clearInterval(timer);
+    this.timers.clear();
+    // A reload in flight may still arm a schedule: wait for it, then stop what it armed.
+    await this.reloading;
     for (const schedule of this.schedules.values()) schedule.stop();
+    this.schedules.clear();
     if (this.http) await new Promise((resolve) => this.http!.close(resolve));
   }
 
@@ -74,6 +81,7 @@ export class Worker {
 
   /** Never overlaps with itself, and one failure does not stop the next tick. */
   private every(ms: number, task: () => Promise<void>): { stop(): void } {
+    if (this.stopping) return { stop: () => undefined };
     let busy = false;
     const timer = setInterval(() => {
       if (busy || this.stopping) return;
@@ -94,13 +102,16 @@ export class Worker {
   private reloading: Promise<void> = Promise.resolve();
 
   private async reload(): Promise<void> {
+    if (this.stopping) return;
     const active = (await this.deps.store.listWorkflows()).filter((workflow) => workflow.activeVersion !== null);
     for (const { name, activeVersion } of active) {
+      if (this.stopping) return;
       const override = (await this.deps.triggerFor?.(name)) ?? null;
       const key = `v${activeVersion}:${JSON.stringify(override)}`;
       if (this.schedules.get(name)?.key === key) continue;
       this.schedules.get(name)?.stop();
       const version = await this.deps.store.getVersion(name, activeVersion!);
+      if (this.stopping) return;
       this.schedules.set(name, { key, stop: this.arm(override ? { ...version, envelope: { ...version.envelope, trigger: override } } : version) });
     }
   }

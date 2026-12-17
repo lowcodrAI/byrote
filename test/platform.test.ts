@@ -293,4 +293,26 @@ export default async function run(input: InputOf<typeof inputSchema>, { tools }:
     }
     expect((await runToEnd(r, b)).status).toBe("completed");
   });
+
+  it("erasing a tenant whose id has an underscore leaves a tenant whose id only looks like it", async () => {
+    const r = await rig(database);
+    const id = unique();
+    const [a, b] = [`er_${id}`, `erX${id}`];
+    await onboard(r, a);
+    await onboard(r, b);
+    await runToEnd(r, a);
+    await runToEnd(r, b);
+    const dbos = async (tenant: string) => {
+      if (database !== "postgres") return null;
+      const rows = await r.platform.db.query(`SELECT workflow_uuid FROM dbos.workflow_status WHERE starts_with(workflow_uuid, $1)`, [`${tenant}:`]);
+      return rows.length;
+    };
+    const kept = await dbos(b);
+    if (database === "postgres") expect(kept).toBeGreaterThan(0);
+    expect((await r.api("DELETE", `/v1/tenants/${a}`)).status).toBe(200);
+    expect(await dbos(a)).toBe(database === "postgres" ? 0 : null);
+    expect(await dbos(b)).toBe(kept);
+    expect((await r.api("GET", `/v1/tenants/${b}/runs`)).body.items.length).toBeGreaterThan(0);
+    expect((await runToEnd(r, b)).status).toBe("completed");
+  });
 });

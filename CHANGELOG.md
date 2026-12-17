@@ -25,6 +25,7 @@
 - On Postgres, erasing a tenant, or pruning its old runs, also deleted the DBOS records of any tenant whose id matched it with `_` read as any character (erasing `a_b` deleted `aXb`'s), because DBOS matches the workflow id prefix with an unescaped `LIKE`. Each id is now checked against the exact prefix before it is deleted.
 - A module a tenant's model wrote could stop the whole server at compile time: forty type aliases in 1 kB made the type-checker take the whole heap, on the thread that serves every tenant, and Node aborts a process that runs out of heap. A module is now type-checked in a process of its own, in a thread with a 512 MB heap, for 20 s and 256 kB of source at most; one that passes a limit is reported as a module that does not compile.
 - A tenant's MCP server could fill the server's memory with one answer that never ends, or with a tool list that always has one more page. One answer is cut off at 32 MB and a tool list at 100 pages.
+- `PUT /config` stored values of the wrong type, and one of them (`"idempotent": 5`) stopped the server from starting again, for every tenant. Every field is checked when it is stored and again when the tenant is opened, and a tenant that cannot be opened at start is named in the log while the server starts for the others.
 
 ## 0.2.0, 2026-12-17
 

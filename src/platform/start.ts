@@ -41,7 +41,10 @@ export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; por
   });
   await new Promise<void>((done, fail) => server.once("error", fail).listen(options.port, host, done));
   await platform.startWorkers();
-  for (const tenant of await platform.tenantIds()) await expireSends((await platform.tenant(tenant)).store);
+  for (const tenant of await platform.tenantIds()) {
+    // One tenant that cannot be opened is that tenant's failure. The server starts for the others.
+    await platform.tenant(tenant).then((project) => expireSends(project.store)).catch((error: Error) => options.log?.(`${tenant} error could not be opened at start: ${error.message}`));
+  }
   const port = (server.address() as AddressInfo).port;
   options.log?.(`byrote server on ${host.includes(":") ? `[${host}]` : host}:${port} (${platform.dialect}, sandbox ${sandbox})${env.BYROTE_APPROVER_KEY ? "" : ". BYROTE_APPROVER_KEY is not set: the API key can also approve"}`);
   const examples = exampleSecrets(env);

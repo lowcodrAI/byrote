@@ -184,6 +184,8 @@ export class Platform {
   private async openTenant(id: string): Promise<Byrote> {
     const store = this.store(id);
     const settings = await this.settings(id);
+    // Settings stored by a version that checked less are checked now: what is wrong fails this tenant, by name, and no other.
+    checkSettings(settings);
     if (!(await store.getSettings())) await store.putSettings({});
     await store.abandonJobs(Date.now());
     const config: Config = {
@@ -230,13 +232,8 @@ export class Platform {
 
   /** MCP servers set through the API: http(s) URLs, not private addresses unless the operator allows them. */
   private async check(settings: TenantSettings): Promise<void> {
-    checkPolicy(settings.policy);
-    onFailureMap(settings.on_failure, "on_failure");
+    checkSettings(settings);
     for (const [name, spec] of Object.entries(settings.tools?.mcp ?? {})) {
-      const keys = Object.keys(spec);
-      if (keys.some((key) => key !== "url")) {
-        throw new ByroteError("CONFIG", `MCP server "${name}": only a url can be set through the API. Commands stay in the operator's config; send credentials through the callback`);
-      }
       let url: URL;
       try {
         url = new URL(spec.url);
@@ -340,5 +337,56 @@ async function refusePrivate(name: string, host: string): Promise<void> {
   if (!addresses.length) throw new ByroteError("CONFIG", `MCP server "${name}": ${host} does not resolve`);
   for (const address of addresses) {
     if (isPrivate(address)) throw new ByroteError("CONFIG", `MCP server "${name}": ${host} is a private address. The operator can allow these with BYROTE_ALLOW_PRIVATE_URLS=1`);
+  }
+}
+
+const LIMIT_KEYS = ["wallMs", "memoryMb", "maxToolCalls"] as const;
+
+/**
+ * The shape of what a tenant may set, checked before it is stored and again before it is used. Every value here is
+ * the tenant's: a wrong type that is only met when the tenant is opened fails at start, for every tenant.
+ */
+export function checkSettings(settings: unknown): void {
+  const fail = (message: string): never => {
+    throw new ByroteError("CONFIG", message);
+  };
+  const object = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+  const whole = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+  if (!object(settings)) return fail("the config must be an object");
+  checkPolicy(settings.policy);
+  onFailureMap(settings.on_failure, "on_failure");
+  const { limits, tools, effects, idempotent, retention_days: retention, triggers, llm } = settings;
+  if (limits !== undefined) {
+    if (!object(limits)) return fail("limits must be an object with wallMs, memoryMb and maxToolCalls");
+    for (const [key, value] of Object.entries(limits)) {
+      if (!(LIMIT_KEYS as readonly string[]).includes(key)) fail(`limits: unknown key "${key}"; a tenant can set wallMs, memoryMb and maxToolCalls`);
+      if (!whole(value)) fail(`limits.${key} must be a whole number, 1 or more`);
+    }
+  }
+  if (tools !== undefined) {
+    if (!object(tools)) return fail("tools must be an object with callback and mcp");
+    if (tools.callback !== undefined && typeof tools.callback !== "boolean") fail("tools.callback must be true or false");
+    if (tools.mcp !== undefined && !object(tools.mcp)) fail("tools.mcp must map server names to { url }");
+    for (const [name, spec] of Object.entries((tools.mcp ?? {}) as Record<string, unknown>)) {
+      if (!object(spec) || typeof spec.url !== "string") return fail(`MCP server "${name}" needs a url`);
+      if (Object.keys(spec).some((key) => key !== "url")) {
+        fail(`MCP server "${name}": only a url can be set through the API. Commands stay in the operator's config; send credentials through the callback`);
+      }
+    }
+  }
+  if (effects !== undefined) {
+    if (!object(effects)) return fail("effects must map tool names to read or write");
+    for (const [tool, effect] of Object.entries(effects)) if (effect !== "read" && effect !== "write") fail(`effects.${tool} must be read or write`);
+  }
+  if (idempotent !== undefined && (!Array.isArray(idempotent) || idempotent.some((glob) => typeof glob !== "string"))) fail("idempotent must be a list of tool names or globs");
+  if (retention !== undefined && !whole(retention)) fail("retention_days must be a whole number, 1 or more");
+  if (llm !== undefined && llm !== "callback" && llm !== "byrote") fail('llm must be "callback" or "byrote"');
+  if (triggers !== undefined) {
+    if (!object(triggers)) return fail("triggers must map workflow names to triggers");
+    for (const [workflow, trigger] of Object.entries(triggers)) {
+      const at = `the trigger of ${workflow}`;
+      if (!object(trigger) || !["manual", "cron", "poll", "webhook"].includes(trigger.type as string)) return fail(`${at} needs a type: manual, cron, poll or webhook`);
+      if (trigger.type === "cron" && typeof trigger.schedule !== "string") fail(`${at} needs a schedule`);
+    }
   }
 }

@@ -27,6 +27,6 @@ export default defineConfig({
       { text: "Reference", items: [{ text: "Command line", link: "/cli" }, { text: "Configuration", link: "/config" }, { text: "API", link: "/api" }] },
       { text: "Design", items: [{ text: "Architecture", link: "/architecture" }, { text: "Threat model", link: "/threat-model" }, { text: "Benchmarks", link: "/benchmarks" }] },
     ],
-    footer: { message: "MIT licence", copyright: 'Built by <a href="https://studio.lowcodr.fr">Lowcodr Studio</a>' },
+    footer: { message: "MIT licence", copyright: 'Built by <a href="https://lowcodr.co">Lowcodr</a>' },
   },
 });

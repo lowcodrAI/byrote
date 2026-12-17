@@ -225,5 +225,5 @@ Want one of them? [Open an issue](https://github.com/lowcodrAI/byrote/issues) or
 ---
 
 <p align="center">
-  <sub>MIT licence. Built by <a href="https://studio.lowcodr.fr">Lowcodr Studio</a>.</sub>
+  <sub>MIT licence. Built by <a href="https://lowcodr.co">Lowcodr</a>.</sub>
 </p>

@@ -33,6 +33,7 @@
 - A tenant could raise its own sandbox limits through `PUT /config`. The operator's `limits` are now the ceiling: a higher value is refused, one already stored is lowered, and a version compiled under higher limits runs under the operator's.
 - The type-checker could be made to read files on the server: `typeof import("/path")` and `/// <reference path>` resolved on disk, and what they found came back in the error text. It now reads the workflow, its tool types and TypeScript's own library, nothing else, and both forms are refused as imports.
 - A poll trigger set through the API without `everySeconds` polled every millisecond. It is required, a whole number of seconds, 1 or more.
+- With `BYROTE_APPROVER_KEY` set, the approver key could attach a trigger to the version when it sent a code-first draft, so the key that only decides could also say when a workflow runs. A trigger sent with the approver key is now a 403, before the draft is claimed; the API key sets one through `PUT /workflows/{name}/trigger`.
 
 ## 0.2.0, 2026-12-17
 

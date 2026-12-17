@@ -151,6 +151,8 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
   route("POST", t("/code-first/{id}/send"), async (platform, request) => {
     if (options.approverKey && !request.approver) throw new ByroteError("FORBIDDEN", "sending a draft's writes needs the approver key");
     const { by, trigger } = (request.body ?? {}) as { by?: string; trigger?: Trigger };
+    // The approver key decides; it does not configure. A trigger says when the version runs from now on, and that is the API key's to set.
+    if (request.approver && trigger != null) throw new ByroteError("FORBIDDEN", "the approver key cannot set a trigger: send without one, and set it with the API key through PUT /workflows/{name}/trigger");
     if (!by) throw new ByroteError("INPUT_INVALID", "send { by: <who confirmed the writes> }");
     const byrote = await project(platform, request);
     const { store } = byrote;

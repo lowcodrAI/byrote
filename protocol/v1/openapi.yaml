@@ -115,7 +115,7 @@ paths:
       - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
       - { name: id, in: path, required: true, schema: { type: string } }
     post:
-      summary: "A job: a person confirmed the held writes. They go out once, each authorized again, the run becomes the recording, and the draft's module is verified against it; the result is the compile job's. Needs the approver key when the server has one. 409 unless the draft is held"
+      summary: "A job: a person confirmed the held writes. They go out once, each authorized again, the run becomes the recording, and the draft's module is verified against it; the result is the compile job's. Needs the approver key when the server has one, and that key cannot send a trigger: 403. 409 unless the draft is held"
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [by], properties: { by: { type: string }, trigger: { $ref: 'schemas/trigger.json' } } } } } }
       responses:
         '202': { description: OK, content: { application/json: { schema: { type: object, required: [job_id, status], properties: { job_id: { type: string }, status: { const: running } } } } } }

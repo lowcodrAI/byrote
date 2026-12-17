@@ -134,6 +134,27 @@ export async function onboard(r: Rig, tenant: string, workflow = "contacts-to-sh
   expect(decided.body).toMatchObject({ status: "approved" });
 }
 
+const CONTACTS_CODE = `export const inputSchema = { type: "object", properties: {}, additionalProperties: false } as const;
+
+export default async function run(input: InputOf<typeof inputSchema>, { tools }: WorkflowContext) {
+  const { contacts } = await tools.crm.contacts({});
+  for (const contact of contacts) await tools.sheet.append({ name: contact.name });
+  return { rows: contacts.length };
+}
+`;
+
+/** A tenant with one held code-first draft of a workflow called contacts-code, and how to send it and wait for a job. */
+export async function heldDraft(r: Rig, tenant: string) {
+  expect((await r.api("PUT", `/v1/tenants/${tenant}/config`, { policy: { rules: [{ tool: "*", effect: "allow" }] }, llm: "callback" })).status).toBe(200);
+  r.sim.answer = (envelope) => (envelope.tenant === tenant && envelope.purpose === "agent" && !envelope.tools
+    ? { content: JSON.stringify({ source: CONTACTS_CODE, done: true }), model: "sim-model", usage: { input_tokens: 200, output_tokens: 80 }, cost_usd: 0.001 }
+    : undefined);
+  const started = await r.api("POST", `/v1/tenants/${tenant}/code-first`, { name: "contacts-code", task: "Copy every contact's name to the sheet" });
+  const job = (id: string, key?: string) => r.until(() => r.api("GET", `/v1/tenants/${tenant}/jobs/${id}`, undefined, key), (found) => found.body.status !== "running", "the job");
+  const id = (await job(started.body.job_id)).body.result.id as string;
+  return { id, job, send: (body: Json, key?: string) => r.api("POST", `/v1/tenants/${tenant}/code-first/${id}/send`, body, key) };
+}
+
 export async function runToEnd(r: Rig, tenant: string, body: Json = {}): Promise<any> {
   const started = await r.api("POST", `/v1/tenants/${tenant}/workflows/contacts-to-sheet/runs`, body);
   expect(started.status).toBe(201);

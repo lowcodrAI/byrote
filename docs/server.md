@@ -31,7 +31,7 @@ What a tenant controls is bounded too, so that it costs that tenant and no other
 - **Sandbox limits.** `limits` in the operator's `byrote.config.json` is the ceiling. A tenant can set lower values through `PUT /config`; a higher one is refused with a 422, and a version runs under the ceiling whatever limits it was compiled with.
 - **Config.** Every field of `PUT /config` is checked when it is stored and again when the tenant is opened. A tenant whose stored config is wrong answers 422 until it is repaired with another `PUT /config`; the server starts for the others and names that tenant in the log.
 - **Type-check.** A module is type-checked in a process of its own: 512 MB, 20 s and 256 kB of source at most, four at a time. Past a limit, the module does not compile, and the error says which limit.
-- **MCP servers.** One answer from a tenant's server is cut off at 32 MB, and its list of tools at 100 pages.
+- **MCP servers.** One answer from a tenant's server is cut off at 32 MB, and its list of tools at 100 pages. A tool whose schema holds more than 50,000 keys and values, 256 kB of text or 64 levels is refused, by name, when it is listed.
 - **Schemas.** A value is checked against a JSON Schema only if the schema holds at most 3,000 keys and values, 64 levels, 256 patterns, 64 alternatives in one `oneOf`, `anyOf` or `allOf`, and 256 kB of text. That goes for a module's `inputSchema`, a tool's schemas and the schema a module passes to `llm()`. Past a limit the value is invalid, and the error names the limit.
 - **Patterns.** A `matches` in a policy gets 100 ms on a call's arguments, and the `pattern`s of a JSON Schema 250 ms on a value. Past that the call is denied, or the value invalid.
 

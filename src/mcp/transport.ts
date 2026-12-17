@@ -13,6 +13,7 @@ import { sign } from "../triggers/webhook.js";
 import type { Config, McpServerConfig } from "../config.js";
 import { ByroteError } from "../errors.js";
 import { globMatch, redeem, type Permit } from "../policy.js";
+import { SCHEMA_LIMITS, schemaProblem, unchecked, validate, type SchemaLimits } from "../schema.js";
 import type { Effect, Json, JsonSchema, ToolDef } from "../types.js";
 import { VERSION } from "../version.js";
 
@@ -73,7 +74,7 @@ export async function connectServers(config: Pick<Config, "mcpServers" | "effect
   try {
     await Promise.all(
       Object.entries(config.mcpServers).map(async ([server, spec]) => {
-        const client = new Client({ name: "byrote", version: VERSION });
+        const client = new Client({ name: "byrote", version: VERSION }, { jsonSchemaValidator: outputChecks });
         await client.connect(openTransport(server, spec, config.root));
         clients.set(server, client);
         let cursor: string | undefined;
@@ -84,6 +85,8 @@ export async function connectServers(config: Pick<Config, "mcpServers" | "effect
           const page = await client.listTools(cursor ? { cursor } : {});
           for (const tool of page.tools) {
             const name = `${server}.${tool.name}`;
+            const problem = toolSchemaProblem(name, tool.inputSchema, tool.outputSchema);
+            if (problem) throw new Error(problem);
             tools.push({
               name,
               server,
@@ -129,6 +132,39 @@ export async function connectServers(config: Pick<Config, "mcpServers" | "effect
 }
 
 const MAX_TOOL_PAGES = 100;
+
+/**
+ * What a listed tool's schema may weigh: about half a megabyte, where an answer may weigh 32 MB. A tool's schemas
+ * are its server's. They are typed for the model, hashed and kept with every version, so a heavier or a deeper one
+ * is refused when the tool is listed, by name. One within this that is still too intricate to check is listed, for
+ * the sake of the tools next to it, and a call to it says why it is refused.
+ */
+const TOOL_SCHEMA_LIMITS: SchemaLimits = { ...SCHEMA_LIMITS, entries: 50_000, patterns: Infinity, alternatives: Infinity };
+
+/**
+ * The client checks a tool's structured output against its output schema, with a validator of its own: it compiles
+ * every output schema as the tools are listed, on this thread, and neither that nor a check has a limit. It is given
+ * this one instead. Nothing is compiled before a call returns, and the schema and the check are held to the limits
+ * of every other schema. An output that could not be checked passes here: the engine checks what a read returns
+ * against the schema its version pinned, and says so there.
+ */
+const outputChecks = {
+  getValidator: <T>(schema: unknown) => (output: unknown) => {
+    // On a copy: a check fills in defaults, and what the tool returned is not ours to add to.
+    const invalid = validate(schema as JsonSchema, structuredClone(output));
+    return invalid === null || unchecked(invalid)
+      ? { valid: true as const, data: output as T, errorMessage: undefined }
+      : { valid: false as const, data: undefined, errorMessage: invalid };
+  },
+};
+
+function toolSchemaProblem(name: string, input: unknown, output: unknown): string | null {
+  for (const [kind, schema] of [["input", input], ["output", output]] as const) {
+    const problem = schema == null ? null : schemaProblem(schema, TOOL_SCHEMA_LIMITS);
+    if (problem) return `the ${kind} schema of ${name} ${problem}`;
+  }
+  return null;
+}
 /**
  * The most one answer from a tenant's server may weigh. Twice what a sandbox message may carry, because MCP sends
  * a tool's JSON inside a JSON string; anything larger could not reach the workflow anyway.
@@ -288,6 +324,8 @@ export async function callbackTools(options: { callback: Callback; tenant: strin
     const name = String(item.name ?? "");
     const dot = name.indexOf(".");
     if (dot < 1 || dot === name.length - 1) throw new ByroteError("CONFIG", `the platform's tool "${name}" is not named namespace.tool`);
+    const problem = toolSchemaProblem(name, item.input_schema, item.output_schema);
+    if (problem) throw new ByroteError("CONFIG", `the platform lists a tool that cannot be used: ${problem}`);
     const declared = item.effect === "read" ? "read" : item.effect === "write" ? "write" : undefined;
     const override = Object.entries(options.effects ?? {}).find(([glob]) => globMatch(glob, name));
     return {

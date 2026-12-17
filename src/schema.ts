@@ -31,6 +31,8 @@ export interface SchemaLimits {
 const PREPARE_MS = 250;
 const PATTERN_MS = 250;
 const UNCHECKED = "value could not be checked";
+/** Whether a reason from validate() says that the value was not checked at all, and not that it is wrong. */
+export const unchecked = (reason: string): boolean => reason.startsWith(UNCHECKED);
 
 /**
  * Why a schema is too much to prepare, as the end of a sentence that starts with "its schema", or null.

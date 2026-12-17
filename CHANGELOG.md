@@ -4,6 +4,10 @@
 
 - Policy: a `not` matcher negates another argument matcher, for example `{ "not": { "matches": "^/srv/reports/" } }`. A missing argument matches nothing, `not` included, so a deny rule on an argument the tool does not require does not fire when the argument is absent. Thanks to @20vaidehiv-lgtm (#7).
 - Releases publish to PyPI from the version tag too, through trusted publishing, when `sdk/python` has a version PyPI does not have yet. The Python SDK is unchanged and stays at 0.2.0.
+- `byrote server` listens on 127.0.0.1 by default. `BYROTE_HOST` or `--host` sets another address; the Docker image and `docker compose` set 0.0.0.0, and compose still publishes the port on this machine only.
+- `byrote server` refuses to start when a limit (`BYROTE_RUNS_PER_TENANT`, `BYROTE_RUNS_TOTAL`, `BYROTE_MAX_BODY_BYTES`, `BYROTE_MAX_OUTPUT_BYTES`, `BYROTE_SEND_LEASE_MS`) or the port is not a whole number. It used to become `NaN`, which switched the limit off.
+- The private-address guard also refuses IPv4-translated addresses (`::ffff:0:0:0/96`).
+- `byrote --help | head` ends quietly instead of printing an `EPIPE` trace. Docs: the README links the server, platform and protocol docs from fig. 07, the platform guide says `pip install byrote` and reproduces its timings from the `v0.2.0` tag, and the link to importing a past session works on GitHub.
 
 ### Security
 

@@ -8,7 +8,7 @@ describe("the private-address guard", () => {
     "::", "::1", "[::1]", "fc00::1", "fd12::1", "fe80::1", "fe80::1%eth0", "febf::1", "fec0::1", "ff02::1",
     // IPv4 inside IPv6, in every form Node or a person may write it
     "::ffff:127.0.0.1", "::ffff:7f00:1", "[::ffff:7f00:1]", "0:0:0:0:0:ffff:7f00:1", "::ffff:a9fe:a9fe", "::ffff:169.254.169.254", "::ffff:10.0.0.1",
-    "::127.0.0.1", "::7f00:1", "2002:7f00:1::1", "2002:a9fe:a9fe::",
+    "::127.0.0.1", "::7f00:1", "::ffff:0:808:808", "::ffff:0:8.8.8.8", "::ffff:0:7f00:1", "2002:7f00:1::1", "2002:a9fe:a9fe::",
     "64:ff9b::7f00:1", "64:ff9b::808:808", "64:ff9b:1::1", "2001:db8::1", "2001:0:4136:e378::1",
     "not-an-address", "1::2::3", "::ffff:999.1.1.1",
   ])("refuses %s", (address) => expect(isPrivate(address)).toBe(true));

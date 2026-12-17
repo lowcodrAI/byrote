@@ -13,7 +13,7 @@ COPY src src
 RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 
 FROM node:22-slim
-ENV NODE_ENV=production PORT=8321
+ENV NODE_ENV=production PORT=8321 BYROTE_HOST=0.0.0.0
 WORKDIR /app
 COPY --from=build /app/node_modules node_modules
 COPY --from=build /app/dist dist

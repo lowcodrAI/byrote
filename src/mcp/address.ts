@@ -32,6 +32,9 @@ export function isPrivate(address: string): boolean {
   if (!words) return true;
   const carried = carriedIPv4(words);
   if (carried && V4.check(carried, "ipv4")) return true;
+  // IPv4-translated (::ffff:0:0:0/96, SIIT): not routed as IPv4 by Linux, and no tenant needs it. Checked on the
+  // words: a BlockList subnet for this prefix matched none of its addresses (tested on Node 22).
+  if (words.slice(0, 4).every((word) => word === 0) && words[4] === 0xffff && words[5] === 0) return true;
   // A mapped address is the IPv4 one it carries, and that one passed.
   if (carried && isMapped(words)) return false;
   return V6.check(words.map((word) => word.toString(16)).join(":"), "ipv6");

@@ -17,11 +17,14 @@ That is all it needs: without `BYROTE_DATABASE_URL` it keeps its data in `.byrot
 | `BYROTE_DATABASE_URL` | `postgres://…` for Postgres, with DBOS as the durable engine. Otherwise a SQLite path. |
 | `BYROTE_CALLBACK_URL`, `BYROTE_CALLBACK_SECRETS` | The platform's callback, and its secrets, comma-separated: byrote signs with the first. `PUT /v1/callback` overrides both. |
 | `BYROTE_LLM` | `callback`: `llm()`, `agent()`, compile and repair use the platform's model through `llm.complete`. A tenant's config can say otherwise with `"llm"`. |
+| `BYROTE_HOST` | The address to listen on, `127.0.0.1` by default, so only this machine reaches it. `0.0.0.0` listens on every interface; the Docker image sets it, and compose publishes the port on this machine only. `--host` does the same. |
 | `BYROTE_RUNS_PER_TENANT`, `BYROTE_RUNS_TOTAL` | Concurrent runs, per tenant (4) and in all (32), so one tenant cannot starve the others. |
 | `BYROTE_MAX_BODY_BYTES`, `BYROTE_MAX_OUTPUT_BYTES` | Request bodies and recorded tool outputs, 1 MiB each by default. Over it: 413, `TOO_LARGE`. |
 | `BYROTE_SEND_LEASE_MS` | How long a code-first draft's send may go without a sign of life before it is taken as dead: 60000 by default. The sender renews it while it sends. |
-| `BYROTE_SANDBOX` | `isolated-vm` or `quickjs` to require one. By default byrote uses isolated-vm and falls back to QuickJS when it cannot load. The server checks at start and says which: `byrote server on :8321 (postgres, sandbox isolated-vm)`. |
+| `BYROTE_SANDBOX` | `isolated-vm` or `quickjs` to require one. By default byrote uses isolated-vm and falls back to QuickJS when it cannot load. The server checks at start and says which: `byrote server on 127.0.0.1:8321 (postgres, sandbox isolated-vm)`. |
 | `BYROTE_ALLOW_PRIVATE_URLS` | `1` lets a tenant's MCP server URL point at a private, loopback, link-local or reserved address. Off by default. Otherwise the address is checked on every connection, where the socket connects, so DNS rebinding cannot reach one. An IPv6 address that carries an IPv4 one (`::ffff:127.0.0.1`, `::ffff:7f00:1`, 6to4, NAT64) is refused like the address it carries. The body of an error answer from a tenant's server is not passed on to the tenant. |
+
+The limits in this table are whole numbers. One that is not, or is 0, stops the server at start with an error that names it, rather than switching the limit off.
 
 ## Isolation
 

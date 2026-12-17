@@ -4,7 +4,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, it } from "vitest";
 import { serveHttp } from "../src/mcp/serve.js";
-import { addressGuardedFetch, publicFetch } from "../src/mcp/transport.js";
+import { addressGuardedFetch, connectServers, publicFetch } from "../src/mcp/transport.js";
 import { World } from "./helpers.js";
 
 it("a tenant's MCP URL is checked where the socket connects, so a name cannot rebind to a private address", async () => {
@@ -44,6 +44,20 @@ it("does not pass on the body of an error, so a tenant cannot read what a server
     const answer = await addressGuardedFetch(() => false)(`http://127.0.0.1:${port}/`);
     expect(answer.status).toBe(404);
     expect(await answer.text()).toBe("");
+  } finally {
+    server.close();
+  }
+});
+
+it("drops a tenant server's error body when the operator allows private addresses too", async () => {
+  const server = createServer((_, response) => response.writeHead(404).end("INTERNAL-SECRET-BODY"));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    // What the platform builds for a tenant's server under BYROTE_ALLOW_PRIVATE_URLS=1: tenant, but not publicOnly.
+    const connecting = connectServers({ mcpServers: { x: { url: `http://127.0.0.1:${port}/mcp`, tenant: true } }, effects: {}, idempotent: [], root: process.cwd() });
+    await expect(connecting).rejects.toThrow(/could not connect/);
+    await expect(connecting).rejects.not.toThrow(/INTERNAL-SECRET-BODY/);
   } finally {
     server.close();
   }

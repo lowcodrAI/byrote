@@ -35,7 +35,7 @@
 
 | Command | |
 | --- | --- |
-| `byrote serve [--port 8321]` | Run triggers (cron, webhook, poll), resume runs, apply retention |
+| `byrote serve [--port 8321] [--host 127.0.0.1]` | Run triggers (cron, webhook, poll), resume runs, apply retention |
 | `byrote approvals` | Everything waiting for a person |
 | `byrote runs [workflow]` | Recent runs |
 | `byrote timeline <run> [--json]` | Every step of a run, with timing and cost |

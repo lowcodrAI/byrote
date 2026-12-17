@@ -14,6 +14,7 @@ import { Recorder } from "../record/recorder.js";
 import { unifiedDiff } from "../repair/repair.js";
 import { receipt, timeline } from "../report/report.js";
 import { assertSandbox } from "../sandbox/host.js";
+import { listenHost } from "../triggers/worker.js";
 import type { Approval, Json, Run, Trace, Trigger, VerificationReport } from "../types.js";
 import { VERSION } from "../version.js";
 import { demo } from "./demo.js";
@@ -337,13 +338,15 @@ const commands: Record<string, Command> = {
   },
 
   serve: {
-    usage: "serve [--port 8321]",
+    usage: "serve [--port 8321] [--host 127.0.0.1]",
     about: "Run triggers (cron, webhook, poll), resume runs, apply retention",
-    options: { port: { type: "string" } },
+    options: { port: { type: "string" }, host: { type: "string" } },
     run: (_, flags) => withProject(async (project) => {
       const worker = await project.worker((event) => say(`${ink.dim(new Date().toISOString())} ${event.type === "error" ? ink.fail(event.type) : event.type} ${[event.workflow, event.runId, event.message].filter(Boolean).join(" · ")}`));
-      const port = await worker.start(Number(flags.port ?? 8321));
-      say(`byrote is serving ${ink.bold(project.config.tenant)} on :${port} ${ink.dim(`(${project.store.db.dialect})`)}`);
+      // This machine only, unless told otherwise: the webhook port takes requests from whoever can reach it.
+      const host = listenHost(flags.host as string | undefined, process.env);
+      const port = await worker.start(Number(flags.port ?? 8321), host);
+      say(`byrote is serving ${ink.bold(project.config.tenant)} on ${host.includes(":") ? `[${host}]` : host}:${port} ${ink.dim(`(${project.store.db.dialect})`)}`);
       await new Promise<void>((resolve) => {
         process.once("SIGINT", resolve);
         process.once("SIGTERM", resolve);

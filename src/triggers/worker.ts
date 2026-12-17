@@ -22,6 +22,9 @@ export interface WorkerEvent {
   message?: string;
 }
 
+/** Where `byrote serve` listens: a flag, then BYROTE_HOST, then this machine only. An empty value is unset, not "every interface". */
+export const listenHost = (flag: string | undefined, env: NodeJS.ProcessEnv): string => flag?.trim() || env.BYROTE_HOST?.trim() || "127.0.0.1";
+
 /**
  * `byrote serve`: watches active versions, fires their triggers, resumes orphaned and
  * approved runs, and applies retention. Every trigger carries a dedupe key, so several
@@ -40,7 +43,8 @@ export class Worker {
     },
   ) {}
 
-  async start(port?: number): Promise<number | null> {
+  /** `host` is where the webhook port listens: this machine only, unless whoever starts it says otherwise. */
+  async start(port?: number, host = "127.0.0.1"): Promise<number | null> {
     await this.refresh();
     // Stopped while it was loading: arm nothing, or a timer would outlive stop() and keep the process up.
     if (this.stopping) return null;
@@ -60,7 +64,7 @@ export class Worker {
         () => res.writeHead(500).end(),
       );
     });
-    await new Promise<void>((resolve, reject) => this.http!.once("error", reject).listen(port, resolve));
+    await new Promise<void>((resolve, reject) => this.http!.once("error", reject).listen(port, host, resolve));
     return (this.http.address() as { port: number }).port;
   }
 

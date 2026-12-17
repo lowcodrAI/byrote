@@ -10,7 +10,7 @@ It fires cron, webhook and poll triggers, continues runs whose process died, app
 
 On Postgres byrote runs on DBOS Transact. Without a URL it uses a SQLite file in `.byrote/`, which is fine for one machine.
 
-Put TLS in front of the webhook port.
+It listens on `127.0.0.1`, so only this machine reaches the webhook port. `--host` or `BYROTE_HOST` sets another address: `0.0.0.0` for every interface, which the Docker image sets. Put TLS in front of the webhook port.
 
 ## Sandbox
 

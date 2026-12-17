@@ -224,7 +224,8 @@ Three skills: `byrote` turns a recurring task into a workflow, `byrote-repair` f
 | [Architecture](docs/architecture.md) | [Quickstart](docs/quickstart.md) | [Command line](docs/cli.md) |
 | [Threat model](docs/threat-model.md) | [Writing workflows](docs/workflows.md) | [Configuration](docs/config.md) |
 | [Benchmarks](docs/benchmarks.md) | [Policy](docs/policy.md), [repair](docs/repair.md) | [TypeScript API](docs/api.md) |
-| | [Production](docs/operate.md) | |
+| [Platform server](docs/server.md) | [Production](docs/operate.md) | [Platform protocol](protocol/v1/README.md) |
+| | [For agent platforms](docs/platforms.md) | |
 
 ## Roadmap
 

@@ -352,9 +352,9 @@ const commands: Record<string, Command> = {
     }),
   },
   server: {
-    usage: "server [--port 8321]",
+    usage: "server [--port 8321] [--host 127.0.0.1]",
     about: "Serve the platform protocol: every tenant of an agent platform, over HTTP",
-    options: { port: { type: "string" } },
+    options: { port: { type: "string" }, host: { type: "string" } },
     run: async (_, flags) => {
       const key = process.env.BYROTE_API_KEY ?? "";
       if (key.length < 16) {
@@ -363,7 +363,9 @@ const commands: Record<string, Command> = {
         return 1;
       }
       const { startPlatformServer } = await import("../platform/start.js");
-      const started = await startPlatformServer({ env: process.env, port: Number(flags.port ?? process.env.PORT ?? 8321), log: say });
+      const started = await startPlatformServer({
+        env: process.env, port: Number(flags.port ?? process.env.PORT ?? 8321), ...(flags.host ? { host: flags.host as string } : {}), log: say,
+      });
       await new Promise<void>((resolve) => {
         process.once("SIGINT", resolve);
         process.once("SIGTERM", resolve);

@@ -76,7 +76,9 @@ Why the local attempts failed:
 
 With a hosted model, Codex CLI also had runs that failed before the task text named the year: it counted the wrong year once, and the wrong time zone once. Those runs are in [the benchmark notes](./benchmarks).
 
-## A session you already had <Badge type="warning" text="experimental" />
+## A session you already had
+
+<Badge type="warning" text="experimental" />
 
 If Claude Code already did the task, you do not need to run it again. Its session files are in `~/.claude/projects/<folder>/`, one `.jsonl` per session:
 

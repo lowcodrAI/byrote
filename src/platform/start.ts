@@ -6,10 +6,19 @@ import { Platform } from "./platform.js";
 import { createPlatformServer, expireSends } from "./server.js";
 
 /** `byrote server`, from the environment: only BYROTE_API_KEY is required. */
-export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; port: number; root?: string; log?: (line: string) => void }): Promise<{ port: number; platform: Platform; close(): Promise<void> }> {
+export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; port: number; host?: string; root?: string; log?: (line: string) => void }): Promise<{ port: number; host: string; platform: Platform; close(): Promise<void> }> {
   const { env } = options;
   const apiKey = env.BYROTE_API_KEY ?? "";
   if (apiKey.length < 16) throw new ByroteError("CONFIG", "set BYROTE_API_KEY to a secret of 16 characters or more: the platform sends it as a bearer token");
+  // A limit that does not parse would turn into NaN, and NaN compares false: the limit would be off. Refuse instead.
+  const limits = {
+    perTenant: whole(env, "BYROTE_RUNS_PER_TENANT", 4, 1), total: whole(env, "BYROTE_RUNS_TOTAL", 32, 1),
+    maxBodyBytes: whole(env, "BYROTE_MAX_BODY_BYTES", undefined, 1), maxOutputBytes: whole(env, "BYROTE_MAX_OUTPUT_BYTES", undefined, 1),
+    sendLeaseMs: whole(env, "BYROTE_SEND_LEASE_MS", undefined, 1),
+  };
+  if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65_535) throw new ByroteError("CONFIG", `the port must be a number from 0 to 65535, not ${options.port}`);
+  // This machine only, unless the operator says otherwise: the image sets 0.0.0.0, where the container is the boundary.
+  const host = options.host ?? env.BYROTE_HOST ?? "127.0.0.1";
   // Refuse to start, rather than fail the first run, when no isolate loads.
   const sandbox = await assertSandbox(env.BYROTE_SANDBOX === "isolated-vm" || env.BYROTE_SANDBOX === "quickjs" ? env.BYROTE_SANDBOX : "auto");
   const root = options.root ?? process.cwd();
@@ -20,26 +29,26 @@ export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; por
     callback: env.BYROTE_CALLBACK_URL ? { url: env.BYROTE_CALLBACK_URL, secrets } : null,
     allowPrivateUrls: env.BYROTE_ALLOW_PRIVATE_URLS === "1",
     ...(env.BYROTE_LLM === "callback" || env.BYROTE_LLM === "byrote" ? { llm: env.BYROTE_LLM } : {}),
-    concurrency: { perTenant: Number(env.BYROTE_RUNS_PER_TENANT ?? 4), total: Number(env.BYROTE_RUNS_TOTAL ?? 32) },
+    concurrency: { perTenant: limits.perTenant!, total: limits.total! },
     onEvent: (tenant, event) => event.type === "error" && options.log?.(`${tenant} error ${[event.workflow, event.message].filter(Boolean).join(" · ")}`),
   });
   const server = createPlatformServer(platform, {
     apiKey, ...(env.BYROTE_APPROVER_KEY ? { approverKey: env.BYROTE_APPROVER_KEY } : {}),
-    ...(env.BYROTE_MAX_BODY_BYTES ? { maxBodyBytes: Number(env.BYROTE_MAX_BODY_BYTES) } : {}),
-    ...(env.BYROTE_MAX_OUTPUT_BYTES ? { maxOutputBytes: Number(env.BYROTE_MAX_OUTPUT_BYTES) } : {}),
-    ...(env.BYROTE_SEND_LEASE_MS ? { sendLeaseMs: Number(env.BYROTE_SEND_LEASE_MS) } : {}),
+    ...(limits.maxBodyBytes !== undefined ? { maxBodyBytes: limits.maxBodyBytes } : {}),
+    ...(limits.maxOutputBytes !== undefined ? { maxOutputBytes: limits.maxOutputBytes } : {}),
+    ...(limits.sendLeaseMs !== undefined ? { sendLeaseMs: limits.sendLeaseMs } : {}),
   });
-  await new Promise<void>((done, fail) => server.once("error", fail).listen(options.port, done));
+  await new Promise<void>((done, fail) => server.once("error", fail).listen(options.port, host, done));
   await platform.startWorkers();
   for (const tenant of await platform.tenantIds()) await expireSends((await platform.tenant(tenant)).store);
   const port = (server.address() as AddressInfo).port;
-  options.log?.(`byrote server on :${port} (${platform.dialect}, sandbox ${sandbox})${env.BYROTE_APPROVER_KEY ? "" : ". BYROTE_APPROVER_KEY is not set: the API key can also approve"}`);
+  options.log?.(`byrote server on ${host.includes(":") ? `[${host}]` : host}:${port} (${platform.dialect}, sandbox ${sandbox})${env.BYROTE_APPROVER_KEY ? "" : ". BYROTE_APPROVER_KEY is not set: the API key can also approve"}`);
   const examples = exampleSecrets(env);
   if (examples.length) {
     options.log?.(`${examples.join(", ")} still ${examples.length === 1 ? "has its" : "have their"} example value from .env.example. Replace ${examples.length === 1 ? "it" : "each"} before byrote listens beyond this machine: openssl rand -hex 32`);
   }
   return {
-    port, platform,
+    port, host, platform,
     async close() {
       await new Promise((done) => server.close(done));
       await platform.close();
@@ -62,4 +71,14 @@ export function exampleSecrets(env: NodeJS.ProcessEnv): string[] {
     if (example(password)) found.push("the password in BYROTE_DATABASE_URL (POSTGRES_PASSWORD)");
   }
   return found;
+}
+
+/** A whole number from the environment, at least `min`, or the fallback when unset. Anything else stops the start. */
+function whole(env: NodeJS.ProcessEnv, name: string, fallback: number | undefined, min: number): number | undefined {
+  const raw = env[name]?.trim();
+  if (raw === undefined || raw === "") return fallback;
+  if (!/^\d+$/.test(raw) || Number(raw) < min || !Number.isSafeInteger(Number(raw))) {
+    throw new ByroteError("CONFIG", `${name} must be a whole number of at least ${min}, not "${raw}"`);
+  }
+  return Number(raw);
 }

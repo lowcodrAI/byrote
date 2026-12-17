@@ -8,6 +8,8 @@ services:
     env_file: .env
     environment:
       BYROTE_DATABASE_URL: postgres://byrote:${POSTGRES_PASSWORD}@postgres:5432/byrote
+      # Every interface inside the container; the port below is published on this machine only.
+      BYROTE_HOST: 0.0.0.0
     ports:
       # This machine only. Publish it wider once the key in .env is a real one.
       - "127.0.0.1:${BYROTE_PORT:-8321}:8321"

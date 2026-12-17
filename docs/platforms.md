@@ -33,7 +33,7 @@ byrote calls one URL on your platform, signed with your secret. The SDK checks t
 
 :::
 
-The TypeScript SDK is `byrote/platform`, in the `byrote` package. The Python SDK is `sdk/python`, standard library only: `pip install ./sdk/python`. Its README shows the same handler in FastAPI and in Flask.
+The TypeScript SDK is `byrote/platform`, in the `byrote` package. The Python SDK is `byrote` on PyPI, standard library only: `pip install byrote`. Its README, in `sdk/python`, shows the same handler in FastAPI and in Flask.
 
 ## 3. Make a task recurring
 
@@ -100,11 +100,11 @@ byrote posts events to the same URL, at least once: `run.completed`, `run.failed
 
 Cold Docker build on its own: 32.4 s to 34.7 s (`docker compose build --no-cache server`).
 
-Measured on 2026-12-17, twice per path, on an arm64 Linux machine with 20 cores, from the `feat/v0.2-platform` branch. Reproduce with:
+Measured on 2026-12-17, twice per path, on an arm64 Linux machine with 20 cores, from the branch that was merged as 0.2.0 (tag `v0.2.0`). Reproduce with:
 
 ```bash
-bench/first-run.sh compose feat/v0.2-platform
-bench/first-run.sh npx feat/v0.2-platform
+bench/first-run.sh compose v0.2.0
+bench/first-run.sh npx v0.2.0
 ```
 
 What is in the numbers, and what is not:
@@ -117,7 +117,7 @@ What is in the numbers, and what is not:
 
 ## The image
 
-The `Dockerfile` builds for the machine it runs on. It has two stages, and the final image is based on `node:22-slim` and runs as the `node` user. isolated-vm is built in the build stage. If it cannot load, byrote falls back to QuickJS, and the server names its sandbox when it starts: `byrote server on :8321 (postgres, sandbox isolated-vm)`. No secret is baked in. The healthcheck calls `/v1/health`. A published image must be multi-arch (`linux/amd64` and `linux/arm64`), since isolated-vm is a native addon.
+The `Dockerfile` builds for the machine it runs on. It has two stages, and the final image is based on `node:22-slim` and runs as the `node` user. isolated-vm is built in the build stage. If it cannot load, byrote falls back to QuickJS, and the server names its sandbox when it starts: `byrote server on 0.0.0.0:8321 (postgres, sandbox isolated-vm)`. No secret is baked in. The healthcheck calls `/v1/health`. A published image must be multi-arch (`linux/amd64` and `linux/arm64`), since isolated-vm is a native addon.
 
 ## Other languages
 

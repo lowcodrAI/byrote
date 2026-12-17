@@ -28,7 +28,7 @@ Endpoints, relative to `/v1/tenants/{tenant}`:
 | `GET /workflows`, `GET /workflows/{name}/versions`, `GET /workflows/{name}/versions/{v}` | Source, hash, envelope, diff to the parent. |
 | `GET /approvals?status=`, `GET /approvals/{id}`, `POST /approvals/{id}/decide` | An approval comes with what the person needs to judge it: the verification report and the diff to the parent version. |
 | `POST /workflows/{name}/runs`, `GET /runs/{id}`, `GET /runs`, `POST /runs/{id}/resume` | Start with `{ input, dedupe_key?, actor? }`. |
-| `GET` `PUT` `DELETE` `/workflows/{name}/trigger` | Manual, cron, poll, or webhook. Set here, it overrides the version's own trigger without a new version. |
+| `GET` `PUT` `DELETE` `/workflows/{name}/trigger` | Manual, cron, poll, or webhook. Set here, it overrides the version's own trigger without a new version. A trigger that cannot be armed is a 422, here and wherever one is sent: a poll's `everySeconds` is a whole number from 1 to 2,147,483, and a cron schedule has to be readable. |
 | `GET /investigations`, `POST /investigations/{id}/repair` | Repair is a job. Its proposal goes through approvals. |
 | `GET /runs/{id}/timeline`, `GET /workflows/{name}/receipt` | |
 

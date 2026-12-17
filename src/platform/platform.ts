@@ -10,6 +10,7 @@ import { checkPolicy } from "../policy.js";
 import { callbackTools, combine, connectServers, postCallback, type Callback, type ToolTransport } from "../mcp/transport.js";
 import { callbackProvider } from "../llm/callback.js";
 import { Store } from "../store.js";
+import { triggerProblem } from "../triggers/check.js";
 import type { Worker, WorkerEvent } from "../triggers/worker.js";
 import type { Effect, Json, Limits, OnFailure, Policy, Trigger } from "../types.js";
 
@@ -388,14 +389,8 @@ export function checkSettings(settings: unknown, ceiling: Limits | null): void {
   if (triggers !== undefined) {
     if (!object(triggers)) return fail("triggers must map workflow names to triggers");
     for (const [workflow, trigger] of Object.entries(triggers)) {
-      const at = `the trigger of ${workflow}`;
-      if (!object(trigger) || !["manual", "cron", "poll", "webhook"].includes(trigger.type as string)) return fail(`${at} needs a type: manual, cron, poll or webhook`);
-      if (trigger.type === "cron" && typeof trigger.schedule !== "string") fail(`${at} needs a schedule`);
-      if (trigger.type === "poll") {
-        if (typeof trigger.tool !== "string" || typeof trigger.idPath !== "string") fail(`${at} needs a tool and an idPath`);
-        // Without this a missing interval is NaN, and a timer set to NaN fires every millisecond.
-        if (!whole(trigger.everySeconds)) fail(`${at} needs everySeconds, a whole number of seconds, 1 or more`);
-      }
+      const problem = triggerProblem(trigger);
+      if (problem) fail(`the trigger of ${workflow} ${problem}`);
     }
   }
 }

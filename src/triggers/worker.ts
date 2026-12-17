@@ -8,6 +8,7 @@ import type { ToolTransport } from "../mcp/transport.js";
 import { authorize } from "../policy.js";
 import type { Store } from "../store.js";
 import type { Json, Trigger, WorkflowVersion } from "../types.js";
+import { MAX_POLL_SECONDS } from "./check.js";
 import { checkSignature } from "./webhook.js";
 
 const SWEEP_MS = 1_000;
@@ -122,18 +123,31 @@ export class Worker {
 
   private arm(version: WorkflowVersion): () => void {
     const { trigger } = version.envelope;
+    // A version keeps its envelope for good, and not every one came in through a door that checks its trigger.
+    // One that cannot be armed leaves its workflow unarmed and says so, instead of taking the others with it.
+    const unarmed = (why: string) => {
+      this.emit({ type: "error", workflow: version.workflow, message: `the trigger is not armed: ${why}` });
+      return () => undefined;
+    };
     if (trigger.type === "cron") {
-      const job = new Cron(trigger.schedule, { timezone: trigger.timezone ?? "UTC", catch: true }, (self: Cron) => {
-        const slot = (self.currentRun() ?? new Date()).getTime();
-        const minute = Math.floor(slot / 1000) * 1000;
-        void this.fire(version.workflow, {}, "cron", `cron:${minute}`, minute);
-      });
-      return () => job.stop();
+      try {
+        const job = new Cron(trigger.schedule, { timezone: trigger.timezone ?? "UTC", catch: true }, (self: Cron) => {
+          const slot = (self.currentRun() ?? new Date()).getTime();
+          const minute = Math.floor(slot / 1000) * 1000;
+          void this.fire(version.workflow, {}, "cron", `cron:${minute}`, minute);
+        });
+        return () => job.stop();
+      } catch (error) {
+        return unarmed((error as Error).message);
+      }
     }
     if (trigger.type === "poll") {
+      // A timer given NaN, or more than it can hold, is set to 1 ms: the poll would run a thousand times a second.
+      const ms = trigger.everySeconds * 1000;
+      if (!(ms >= 1 && ms <= MAX_POLL_SECONDS * 1000)) return unarmed(`everySeconds must be a number of seconds up to ${MAX_POLL_SECONDS}, not ${JSON.stringify(trigger.everySeconds) ?? "missing"}`);
       const poll = () => this.poll(version, trigger);
       void poll().catch((error: Error) => this.emit({ type: "error", workflow: version.workflow, message: error.message }));
-      const loop = this.every(trigger.everySeconds * 1000, poll);
+      const loop = this.every(ms, poll);
       return () => loop.stop();
     }
     return () => undefined;

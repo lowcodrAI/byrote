@@ -74,7 +74,7 @@ Choose one when you compile.
 { "type": "poll", "tool": "helpdesk.list_tickets", "args": { "status": "new" }, "everySeconds": 60, "itemsPath": "tickets", "idPath": "id" }
 ```
 
-A poll tool has to be read-only. Each new id starts one run, with the item as `input.item`.
+A poll tool has to be read-only. Each new id starts one run, with the item as `input.item`. `everySeconds` is a whole number from 1 to 2,147,483, about 24 days, which is the longest a timer holds.
 
 ### Signed webhooks
 

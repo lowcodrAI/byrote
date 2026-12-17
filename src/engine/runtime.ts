@@ -84,7 +84,10 @@ export class Runtime {
       const changed = this.onSettled(runId);
       const run = await this.deps.store.getRun(runId);
       if (!run) throw new ByroteError("NOT_FOUND", `run ${runId} does not exist`);
-      if (run.status !== "pending" && run.status !== "running") return run;
+      if (run.status !== "pending" && run.status !== "running") {
+        // A decided run reads "waiting" until an executor picks it up again: it has not stopped there.
+        if (run.status !== "waiting" || (await this.deps.store.isAsking(runId))) return run;
+      }
       await changed;
     }
   }

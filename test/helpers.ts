@@ -78,11 +78,12 @@ export const tenant = (): string => `t_${randomBytes(5).toString("hex")}`;
 
 export async function open(options: {
   database?: "sqlite" | "postgres"; world?: World; config?: Partial<Config>; provider?: LlmProvider; trace?: (world: World) => Trace;
+  gate?: <T>(fn: () => Promise<T>) => Promise<T>;
 } = {}): Promise<Bench> {
   const world = options.world ?? new World();
   const root = mkdtempSync(join(tmpdir(), "byrote-test-"));
   const project = await Byrote.open({
-    root, transport: world.transport, provider: options.provider ?? stubProvider([]),
+    root, transport: world.transport, provider: options.provider ?? stubProvider([]), ...(options.gate ? { gate: options.gate } : {}),
     config: {
       tenant: tenant(), policy: { rules: [{ tool: "*", effect: "allow" }] },
       ...(options.database === "postgres" ? { database: PG! } : {}),

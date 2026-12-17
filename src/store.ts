@@ -360,6 +360,12 @@ export class Store {
     await this.db.exec(`UPDATE br_runs SET process_ms = $3 WHERE tenant_id = $1 AND id = $2 AND status = 'completed'`, [this.tenant, runId, Math.round(processMs)]);
   }
 
+  /** Whether a person is being asked something for this run: a waiting run with no pending approval is about to go on. */
+  async isAsking(runId: string): Promise<boolean> {
+    const rows = await this.db.query(`SELECT 1 AS asking FROM br_approvals WHERE tenant_id = $1 AND run_id = $2 AND status = 'pending' LIMIT 1`, [this.tenant, runId]);
+    return rows.length > 0;
+  }
+
   /** Runs whose executor died, and runs whose approval has been decided since. */
   async runnable(): Promise<{ id: string; reason: "pending" | "orphaned" | "decided" }[]> {
     const rows = await this.db.query(

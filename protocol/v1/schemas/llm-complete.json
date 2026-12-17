@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "llm-complete.json",
+  "title": "llm.complete",
+  "description": "One turn on the platform's model. byrote keeps the agent loop.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "llm.complete"
+    },
+    "id": {
+      "type": "string"
+    },
+    "tenant": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "actor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The platform's end user, opaque to byrote. Echoed, never authorized."
+    },
+    "purpose": {
+      "enum": [
+        "step",
+        "compile",
+        "agent"
+      ]
+    },
+    "system": {
+      "type": "string"
+    },
+    "messages": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "role": {
+                "enum": [
+                  "user",
+                  "assistant"
+                ]
+              },
+              "content": {
+                "type": "string"
+              },
+              "tool_calls": {
+                "type": "array",
+                "items": {
+                  "$ref": "llm-tool-call.json"
+                }
+              }
+            },
+            "required": [
+              "role",
+              "content"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "role": {
+                "const": "tool"
+              },
+              "tool_call_id": {
+                "type": "string"
+              },
+              "content": {
+                "type": "string"
+              },
+              "is_error": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "role",
+              "tool_call_id",
+              "content"
+            ]
+          }
+        ]
+      }
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "input_schema": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "name",
+          "input_schema"
+        ]
+      }
+    },
+    "output_schema": {
+      "type": "object"
+    },
+    "max_tokens": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "required": [
+    "type",
+    "id",
+    "tenant",
+    "purpose",
+    "system",
+    "messages",
+    "max_tokens"
+  ]
+}

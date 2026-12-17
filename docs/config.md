@@ -18,6 +18,7 @@
 | `limits.maxToolCalls` | `200` | per attempt |
 | `sandbox.driver` | `auto` | `isolated-vm`, `quickjs` or `auto` |
 | `retentionDays` | `30` | |
+| `onFailure` | `"fail"` | `"agent"` lets an agent finish a run whose script failed. One value, or by workflow: `{ "*": "fail", "payouts-to-sheet": "agent" }`. See [Repair](./repair#agent-fallback) |
 | `mcp.maxTools` | `10` | above this, agents get a search tool and a run tool |
 | `mcp.waitSeconds` | `45` | how long an MCP call waits before it answers "running" |
 

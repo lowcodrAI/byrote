@@ -22,7 +22,10 @@ describe.each(DATABASES)("repair on %s", (database) => {
 
     const proposal = await bench.project.repair(found[0]!.id);
     expect(provider.prompts).toHaveLength(1);
-    expect(proposal.report.checks.find((check) => check.id === "regression")).toMatchObject({ status: "pass" });
+    // The failed run is the second recording: the proposal gets through it, and so must every later version.
+    expect(proposal.report.checks.find((check) => check.id === "replay:2")).toMatchObject({ status: "pass", title: expect.stringContaining(failed[2]!.id) });
+    expect(proposal.version.traceIds).toHaveLength(2);
+    expect((await bench.project.recordings("sync")).map((trace) => trace.run?.id ?? null)).toEqual([null, failed[2]!.id]);
     expect(await store.activeVersion("sync")).toBe(1);
     expect((await store.getInvestigation(found[0]!.id))!.status).toBe("proposed");
     expect(bench.world.writes).toEqual([]);

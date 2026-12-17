@@ -20,6 +20,8 @@ export interface DurableEngine {
   dispatch(runId: string, key: string): Promise<void>;
   /** Drops the engine's own records of attempts started before this time, if it keeps any. */
   prune?(before: number): Promise<void>;
+  /** Drops every record the engine keeps for this tenant, finished or not. */
+  erase?(): Promise<void>;
   /** Waits for attempts running in this process. */
   close(): Promise<void>;
 }

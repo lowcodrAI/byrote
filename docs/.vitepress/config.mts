@@ -22,11 +22,11 @@ export default defineConfig({
     socialLinks: [{ icon: "github", link: "https://github.com/lowcodrAI/byrote" }],
     nav: [{ text: "Quickstart", link: "/quickstart" }, { text: "Benchmarks", link: "/benchmarks" }, { text: "Threat model", link: "/threat-model" }],
     sidebar: [
-      { text: "Start", items: [{ text: "Quickstart", link: "/quickstart" }, { text: "Workflows", link: "/workflows" }, { text: "Agents", link: "/agents" }, { text: "Workflows as MCP tools", link: "/mcp" }] },
-      { text: "Operate", items: [{ text: "Policy", link: "/policy" }, { text: "Production", link: "/operate" }, { text: "Repair", link: "/repair" }] },
+      { text: "Start", items: [{ text: "Quickstart", link: "/quickstart" }, { text: "Workflows", link: "/workflows" }, { text: "Agents", link: "/agents" }, { text: "Workflows as MCP tools", link: "/mcp" }, { text: "Agent platforms", link: "/platforms" }] },
+      { text: "Operate", items: [{ text: "Policy", link: "/policy" }, { text: "Production", link: "/operate" }, { text: "Platform server", link: "/server" }, { text: "Repair", link: "/repair" }] },
       { text: "Reference", items: [{ text: "Command line", link: "/cli" }, { text: "Configuration", link: "/config" }, { text: "API", link: "/api" }] },
       { text: "Design", items: [{ text: "Architecture", link: "/architecture" }, { text: "Threat model", link: "/threat-model" }, { text: "Benchmarks", link: "/benchmarks" }] },
     ],
-    footer: { message: "MIT licence", copyright: 'Built by <a href="https://lowcodr.co">Lowcodr</a>' },
+    footer: { message: "Apache-2.0 licence", copyright: 'Built by <a href="https://lowcodr.co">Lowcodr</a>' },
   },
 });

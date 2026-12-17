@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "trigger.json",
+  "title": "Trigger",
+  "description": "When a workflow runs.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "manual"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "cron"
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "timezone": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "schedule"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "webhook"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "poll"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "args": {},
+        "everySeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "itemsPath": {
+          "type": "string"
+        },
+        "idPath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "tool",
+        "everySeconds",
+        "idPath"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+# The agent fallback
+
+```json
+{ "onFailure": { "*": "fail", "payouts-to-sheet": "agent" } }
+```
+
+When the script stops with `OUTPUT_DRIFT`, `SCRIPT_ERROR` or `TOOL_ERROR`, an agent finishes the run. It gets the task, the input, the script, the journal so far and the failure, and only the tools the version was granted. The policy applies to each call; a write that needs approval is refused, not asked.
+
+- Each agent call is journaled. A crash resumes without repeating a finished write.
+- Writes the script already made are answered from the journal when the agent asks for the same tool with the same arguments.
+- The limit: a write with other arguments is a new write. If the script appended 14 rows one by one and the agent appends 15 in one call, 14 are duplicated. Use tools that are idempotent by content (an upsert keyed on an id) and mark them in `idempotent`.
+- `TOOL_AUTH`, denials and rejections never fall back.
+- The run ends `completed_by: "agent"` with the fallback's tokens and cost, and the investigation stays open.
+
+On a server, a tenant sets it with `on_failure` in its config.
+
+Full text: https://github.com/lowcodrAI/byrote/blob/main/docs/repair.md#agent-fallback

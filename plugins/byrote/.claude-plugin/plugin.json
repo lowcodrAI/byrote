@@ -1,0 +1,19 @@
+{
+  "name": "byrote",
+  "version": "0.2.0",
+  "description": "Turn a task an agent does every day into a typed, verified workflow that runs without a model, and keep it working.",
+  "author": {
+    "name": "Lowcodr Studio",
+    "url": "https://studio.lowcodr.fr"
+  },
+  "homepage": "https://github.com/lowcodrAI/byrote",
+  "repository": "https://github.com/lowcodrAI/byrote",
+  "license": "Apache-2.0",
+  "keywords": [
+    "workflow",
+    "mcp",
+    "agents",
+    "automation",
+    "durable-execution"
+  ]
+}

@@ -1,0 +1,45 @@
+import type { AddressInfo } from "node:net";
+import { join, resolve } from "node:path";
+import { ByroteError } from "../errors.js";
+import { assertSandbox } from "../sandbox/host.js";
+import { Platform } from "./platform.js";
+import { createPlatformServer, expireSends } from "./server.js";
+
+/** `byrote server`, from the environment: only BYROTE_API_KEY is required. */
+export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; port: number; root?: string; log?: (line: string) => void }): Promise<{ port: number; platform: Platform; close(): Promise<void> }> {
+  const { env } = options;
+  const apiKey = env.BYROTE_API_KEY ?? "";
+  if (apiKey.length < 16) throw new ByroteError("CONFIG", "set BYROTE_API_KEY to a secret of 16 characters or more: the platform sends it as a bearer token");
+  // Refuse to start, rather than fail the first run, when no isolate loads.
+  const sandbox = await assertSandbox(env.BYROTE_SANDBOX === "isolated-vm" || env.BYROTE_SANDBOX === "quickjs" ? env.BYROTE_SANDBOX : "auto");
+  const root = options.root ?? process.cwd();
+  const database = env.BYROTE_DATABASE_URL ?? resolve(root, join(".byrote", "platform.db"));
+  const secrets = (env.BYROTE_CALLBACK_SECRETS ?? env.BYROTE_CALLBACK_SECRET ?? "").split(",").map((secret) => secret.trim()).filter(Boolean);
+  const platform = await Platform.open({
+    database, root,
+    callback: env.BYROTE_CALLBACK_URL ? { url: env.BYROTE_CALLBACK_URL, secrets } : null,
+    allowPrivateUrls: env.BYROTE_ALLOW_PRIVATE_URLS === "1",
+    ...(env.BYROTE_LLM === "callback" || env.BYROTE_LLM === "byrote" ? { llm: env.BYROTE_LLM } : {}),
+    concurrency: { perTenant: Number(env.BYROTE_RUNS_PER_TENANT ?? 4), total: Number(env.BYROTE_RUNS_TOTAL ?? 32) },
+    onEvent: (tenant, event) => event.type === "error" && options.log?.(`${tenant} error ${[event.workflow, event.message].filter(Boolean).join(" · ")}`),
+  });
+  const server = createPlatformServer(platform, {
+    apiKey, ...(env.BYROTE_APPROVER_KEY ? { approverKey: env.BYROTE_APPROVER_KEY } : {}),
+    ...(env.BYROTE_MAX_BODY_BYTES ? { maxBodyBytes: Number(env.BYROTE_MAX_BODY_BYTES) } : {}),
+    ...(env.BYROTE_MAX_OUTPUT_BYTES ? { maxOutputBytes: Number(env.BYROTE_MAX_OUTPUT_BYTES) } : {}),
+    ...(env.BYROTE_SEND_LEASE_MS ? { sendLeaseMs: Number(env.BYROTE_SEND_LEASE_MS) } : {}),
+  });
+  await new Promise<void>((done, fail) => server.once("error", fail).listen(options.port, done));
+  await platform.startWorkers();
+  for (const tenant of await platform.tenantIds()) await expireSends((await platform.tenant(tenant)).store);
+  const port = (server.address() as AddressInfo).port;
+  options.log?.(`byrote server on :${port} (${platform.dialect}, sandbox ${sandbox})${env.BYROTE_APPROVER_KEY ? "" : ". BYROTE_APPROVER_KEY is not set: the API key can also approve"}`);
+  if (apiKey.startsWith("change-me")) options.log?.("BYROTE_API_KEY is the example value from .env.example. Replace it before byrote listens beyond this machine: openssl rand -hex 32");
+  return {
+    port, platform,
+    async close() {
+      await new Promise((done) => server.close(done));
+      await platform.close();
+    },
+  };
+}

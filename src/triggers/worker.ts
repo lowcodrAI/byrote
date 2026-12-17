@@ -34,12 +34,15 @@ export class Worker {
   private stopping = false;
 
   constructor(
-    private readonly deps: { store: Store; runtime: Runtime; transport: ToolTransport; config: Config; env?: NodeJS.ProcessEnv; onEvent?(event: WorkerEvent): void },
+    private readonly deps: {
+      store: Store; runtime: Runtime; transport: ToolTransport; config: Config; env?: NodeJS.ProcessEnv; onEvent?(event: WorkerEvent): void;
+      triggerFor?(workflow: string): Promise<Trigger | null>;
+    },
   ) {}
 
   async start(port?: number): Promise<number | null> {
-    await this.reload();
-    this.every(RELOAD_MS, () => this.reload());
+    await this.refresh();
+    this.every(RELOAD_MS, () => this.refresh());
     this.every(SWEEP_MS, async () => void (await this.deps.runtime.sweep()));
     const prune = async () => {
       const removed = await this.deps.runtime.prune(this.deps.config.retentionDays);
@@ -81,14 +84,24 @@ export class Worker {
     return { stop: () => { clearInterval(timer); this.timers.delete(timer); } };
   }
 
+  /** Picks up activations and trigger changes now, rather than at the next tick. One reload at a time. */
+  refresh(): Promise<void> {
+    const next = this.reloading.then(() => this.reload());
+    this.reloading = next.catch(() => undefined);
+    return next;
+  }
+
+  private reloading: Promise<void> = Promise.resolve();
+
   private async reload(): Promise<void> {
     const active = (await this.deps.store.listWorkflows()).filter((workflow) => workflow.activeVersion !== null);
     for (const { name, activeVersion } of active) {
-      const key = `v${activeVersion}`;
+      const override = (await this.deps.triggerFor?.(name)) ?? null;
+      const key = `v${activeVersion}:${JSON.stringify(override)}`;
       if (this.schedules.get(name)?.key === key) continue;
       this.schedules.get(name)?.stop();
       const version = await this.deps.store.getVersion(name, activeVersion!);
-      this.schedules.set(name, { key, stop: this.arm(version) });
+      this.schedules.set(name, { key, stop: this.arm(override ? { ...version, envelope: { ...version.envelope, trigger: override } } : version) });
     }
   }
 

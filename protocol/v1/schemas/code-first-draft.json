@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "code-first-draft.json",
+  "title": "CodeFirstDraft",
+  "description": "A module the tenant's model wrote and ran with its writes held. Nothing in it has been written. The result of a code-first job, and of GET /code-first/{id}.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "status": {
+      "description": "held: waiting for a person. sending: the writes are going out, under a lease the sender renews. sent: they went out and the run is the recording. failed: a write failed, or the sender died, while sending; outcome says which writes went out, so it is never sent again. refused: nothing was written.",
+      "enum": [
+        "held",
+        "sending",
+        "sent",
+        "failed",
+        "refused"
+      ]
+    },
+    "task": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string",
+      "description": "The module, as the model wrote it"
+    },
+    "held_writes": {
+      "description": "The writes it would make, in order. Sending the draft sends exactly these, once.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string"
+          },
+          "args": {},
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the policy asks about this write, if it does"
+          }
+        },
+        "required": [
+          "tool",
+          "args",
+          "reason"
+        ]
+      }
+    },
+    "reads": {
+      "description": "The reads it made, live. Their outputs stay on the server and go into the recording.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string"
+          },
+          "args": {},
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool",
+          "args"
+        ]
+      }
+    },
+    "output": {
+      "description": "What the module returned"
+    },
+    "tries": {
+      "type": "integer"
+    },
+    "cost_usd": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "outcome": {
+      "description": "Who sent or refused it. Once sent, the trace id. Once failed, the error and the held writes in four lists: sent, failed (the tool said no, so nothing happened), unknown (it may have happened) and not_sent."
+    },
+    "journal": {
+      "description": "Each held write as it went out: its intent before the call, its result right after. An intent with no result is a write whose outcome is unknown.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "n": {
+            "type": "integer",
+            "description": "Its index among held_writes"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "args": {},
+          "status": {
+            "enum": [
+              "intent",
+              "done",
+              "error",
+              "unknown"
+            ]
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "n",
+          "tool",
+          "args",
+          "status"
+        ]
+      }
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "status",
+    "task",
+    "source",
+    "held_writes",
+    "reads",
+    "tries",
+    "journal"
+  ]
+}

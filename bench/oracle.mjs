@@ -10,13 +10,17 @@ const dayBefore = (now) => new Date(now - 86_400_000).toISOString().slice(0, 10)
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const euros = (cents) => (cents / 100).toFixed(2);
 
+function payoutRows(day) {
+  const payouts = payoutsOn(day);
+  const limit = 3 * median(payouts.map((p) => p.amount));
+  const flag = (p) => (p.status === "failed" ? "failed" : p.amount > limit ? "unusually large" : "");
+  return payouts.map((p) => [day, p.id, p.destination, p.amount / 100, p.status, flag(p)]);
+}
+
 /** What the world must look like afterwards. Computed from the data, not from any run. */
 const ORACLE = {
   "payouts-to-sheet"(day, world) {
-    const payouts = payoutsOn(day);
-    const limit = 3 * median(payouts.map((p) => p.amount));
-    const flag = (p) => (p.status === "failed" ? "failed" : p.amount > limit ? "unusually large" : "");
-    return same(world.sheets["Finance/Payouts"]?.slice(1), payouts.map((p) => [day, p.id, p.destination, p.amount / 100, p.status, flag(p)]));
+    return same(world.sheets["Finance/Payouts"]?.slice(1), payoutRows(day));
   },
   "invoice-matching"(day, world) {
     const { invoices, transactions } = bankDay(day);
@@ -39,6 +43,10 @@ const ORACLE = {
     return tickets.every((t) => world.tickets[t.id]?.category === truth[t.id]) && same(world.messages.map((m) => [m.channel, m.text]), [["#support", text]]);
   },
 };
+
+/** The backfill of bench/partial: the payouts of the last `days` days, oldest day first, each day flagged against its own median. */
+export const backfillRows = (now, days) => Array.from({ length: days }, (_, i) => payoutRows(new Date(now - (days - i) * 86_400_000).toISOString().slice(0, 10))).flat();
+export const backfillCorrect = (now, root, days) => same(readState(join(root, "world")).sheets["Finance/Payouts"]?.slice(1), backfillRows(now, days));
 
 export const isCorrect = (task, now, root) => ORACLE[task](dayBefore(now), readState(join(root, "world")));
 

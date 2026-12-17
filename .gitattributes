@@ -1,0 +1,2 @@
+# LF everywhere, Windows checkouts included: tests read sources with \n, and generated files are compared byte for byte.
+* text=auto eol=lf

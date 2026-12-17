@@ -19,3 +19,5 @@ save("fig-02-loop.svg", loop(results));
 save("fig-03-receipt.svg", receipt(results));
 await sharp(join(out, "wordmark.svg"), { density: 144 }).png().toFile(join(out, "wordmark.png"));
 await sharp(Buffer.from(card(results))).png({ palette: true }).toFile(join(out, "social-card.png"));
+// The Claude Code plugin's listing icon: a square PNG, as the plugin directory asks.
+await sharp(Buffer.from(favicon()), { density: 1200 }).resize(512, 512).png().toFile(join(out, "../plugins/byrote/.claude-plugin/icon.png"));

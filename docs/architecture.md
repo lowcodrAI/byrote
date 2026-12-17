@@ -49,12 +49,13 @@ Permissions are not chosen by the model. They are the tools the agent used succe
 The model that wrote the module does not write its tests. The fixtures are the recording.
 
 1. The bundle matches its content hash.
-2. The module replays the recording in the sandbox. A call that is not in the recording fails the check.
-3. It makes the writes the agent made, with the same arguments.
+2. The module replays each of the workflow's recordings in the sandbox. A call that is not in the recording fails the check.
+3. It makes the writes the agent made, with the same arguments, in every recording.
 4. Two replays are identical.
 5. The source figures are changed and the writes must follow. This catches a module that pasted the recorded answer instead of computing it.
-6. For a repair, the run that failed must now get through.
-7. A dry run against live data, with every write held back and shown.
+6. A recording a repair made from a run must get through, and make the writes that run made.
+7. The report counts the paths the recordings cover: the order of tools each replay called, a loop counted once.
+8. A dry run against live data, with every write held back and shown.
 
 What this cannot tell you is whether the agent was right in the first place. byrote replays what the agent did. If the recording is wrong and someone approves it, every run is wrong in the same way. That is why `byrote approve` prints the recorded inputs and writes before it asks.
 

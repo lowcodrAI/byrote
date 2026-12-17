@@ -1,0 +1,303 @@
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+import { Byrote } from "../byrote.js";
+import { loadConfig, onFailureMap, type Config } from "../config.js";
+import { openDb, type Db } from "../db/db.js";
+import { ByroteError } from "../errors.js";
+import type { LlmProvider } from "../llm/provider.js";
+import { isPrivate } from "../mcp/address.js";
+import { callbackTools, combine, connectServers, postCallback, type Callback, type ToolTransport } from "../mcp/transport.js";
+import { callbackProvider } from "../llm/callback.js";
+import { Store } from "../store.js";
+import type { Worker, WorkerEvent } from "../triggers/worker.js";
+import type { Effect, Json, Limits, OnFailure, Policy, Trigger } from "../types.js";
+
+export const TENANT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** What a platform sets for one tenant, through `PUT /config`. Stored in the database, never in a file. */
+export interface TenantSettings {
+  policy?: Partial<Policy>;
+  limits?: Partial<Limits>;
+  tools?: { callback?: boolean; mcp?: Record<string, { url: string }> };
+  effects?: Record<string, Effect>;
+  idempotent?: string[];
+  retention_days?: number;
+  triggers?: Record<string, Trigger>;
+  /** Whose model `llm()`, `agent()`, compile and repair use: the platform's, through llm.complete, or byrote's own. */
+  llm?: "callback" | "byrote";
+  /** When a script fails: `"agent"` lets an agent finish the run, for every workflow or by name (`{ "*": "fail", "report": "agent" }`). */
+  on_failure?: OnFailure | Record<string, OnFailure>;
+}
+
+export interface PlatformOptions {
+  database: string;
+  /** Where the operator's own config file lives: stdio MCP servers and model settings stay there. */
+  root?: string;
+  /** The callback set at start, e.g. from BYROTE_CALLBACK_URL. `PUT /v1/callback` overrides it. */
+  callback?: Callback | null;
+  provider?: LlmProvider;
+  /** The default for tenants that do not say: the platform's model through llm.complete, or byrote's own. */
+  llm?: "callback" | "byrote";
+  /** MCP URLs set through the API may reach private addresses. Off unless the operator says so. */
+  allowPrivateUrls?: boolean;
+  /** Concurrent runs: per tenant, and across all of them, so one tenant cannot starve the others. */
+  concurrency?: { perTenant: number; total: number };
+  onEvent?(tenant: string, event: WorkerEvent): void;
+}
+
+/** A counting semaphore: `run` waits for a slot. */
+class Slots {
+  private used = 0;
+  private readonly queue: (() => void)[] = [];
+  constructor(private readonly size: number) {}
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.used >= this.size) await new Promise<void>((resolve) => this.queue.push(resolve));
+    else this.used++;
+    try {
+      return await fn();
+    } finally {
+      const next = this.queue.shift();
+      if (next) next();
+      else this.used--;
+    }
+  }
+}
+
+const PLATFORM = "*";
+const DEFAULT_CONCURRENCY = { perTenant: 4, total: 32 };
+
+/**
+ * One process serving every tenant of one platform: one database, one durable engine, one worker loop.
+ * Each tenant is a `Byrote` project opened on first use, with its own store bound to its tenant id.
+ */
+export class Platform {
+  private readonly tenants = new Map<string, Promise<Byrote>>();
+  private readonly workers = new Map<string, Worker>();
+  private readonly perTenant = new Map<string, Slots>();
+  private readonly total: Slots;
+  private timers: NodeJS.Timeout[] = [];
+  private delivering = false;
+
+  private constructor(readonly db: Db, private readonly base: Config, private readonly options: PlatformOptions) {
+    this.total = new Slots((options.concurrency ?? DEFAULT_CONCURRENCY).total);
+  }
+
+  static async open(options: PlatformOptions): Promise<Platform> {
+    const base = { ...loadConfig(options.root), database: options.database };
+    return new Platform(await openDb(options.database), base, options);
+  }
+
+  get dialect(): Db["dialect"] {
+    return this.db.dialect;
+  }
+
+  /** The store of the platform's own settings: the row no tenant id can name. */
+  private platformStore(): Store {
+    return new Store(this.db, PLATFORM);
+  }
+
+  async callback(): Promise<Callback | null> {
+    const saved = await this.platformStore().getSettings<{ callback?: Callback }>();
+    return saved?.callback ?? this.options.callback ?? null;
+  }
+
+  async setCallback(callback: Callback): Promise<void> {
+    if (!/^https?:\/\//.test(callback.url)) throw new ByroteError("CONFIG", "the callback url must be http or https");
+    if (!callback.secrets.length || callback.secrets.some((secret) => secret.length < 16)) throw new ByroteError("CONFIG", "give at least one secret, of 16 characters or more");
+    const store = this.platformStore();
+    await store.putSettings({ ...((await store.getSettings<Record<string, Json>>()) ?? {}), callback: callback as unknown as Json });
+    await this.reopenAll();
+  }
+
+  async settings(tenant: string): Promise<TenantSettings> {
+    return (await this.store(tenant).getSettings<TenantSettings>()) ?? {};
+  }
+
+  async putSettings(tenant: string, settings: TenantSettings): Promise<void> {
+    await this.check(settings);
+    await this.store(tenant).putSettings(settings as unknown as Json);
+    await this.reopen(tenant);
+  }
+
+  /** Opens the tenant on first use. A tenant comes into being when it is first named. */
+  tenant(id: string): Promise<Byrote> {
+    if (!TENANT_ID.test(id)) return Promise.reject(new ByroteError("NOT_FOUND", `there is no tenant called ${id}`));
+    let open = this.tenants.get(id);
+    if (!open) {
+      open = this.openTenant(id);
+      this.tenants.set(id, open);
+      open.catch(() => this.tenants.delete(id));
+    }
+    return open;
+  }
+
+  /** Erases a tenant: every row, in every table, and its records in the durable engine. */
+  async erase(id: string): Promise<Record<string, number>> {
+    const project = await this.tenant(id);
+    await this.workers.get(id)?.stop();
+    this.workers.delete(id);
+    this.tenants.delete(id);
+    return project.erase();
+  }
+
+  /** Every tenant with a row in the database. */
+  tenantIds(): Promise<string[]> {
+    return Store.tenants(this.db);
+  }
+
+  /** Fires every tenant's triggers, resumes their runs, applies retention, delivers events. */
+  async startWorkers(): Promise<void> {
+    await this.syncWorkers();
+    this.timers.push(setInterval(() => void this.syncWorkers().catch(() => undefined), 5_000));
+    this.timers.push(setInterval(() => void this.deliver().catch(() => undefined), 500));
+  }
+
+  async close(): Promise<void> {
+    for (const timer of this.timers) clearInterval(timer);
+    this.timers = [];
+    await Promise.allSettled([...this.workers.values()].map((worker) => worker.stop()));
+    this.workers.clear();
+    const open = [...this.tenants.values()];
+    this.tenants.clear();
+    await Promise.allSettled(open.map(async (project) => (await project).close()));
+    await this.db.close();
+  }
+
+  // ── internals ─────────────────────────────────────────────────────────────
+
+  private store(tenant: string): Store {
+    if (!TENANT_ID.test(tenant)) throw new ByroteError("NOT_FOUND", `there is no tenant called ${tenant}`);
+    return new Store(this.db, tenant, true);
+  }
+
+  private async openTenant(id: string): Promise<Byrote> {
+    const store = this.store(id);
+    const settings = await this.settings(id);
+    if (!(await store.getSettings())) await store.putSettings({});
+    await store.abandonJobs(Date.now());
+    const config: Config = {
+      ...this.base,
+      tenant: id,
+      policy: { ...this.base.policy, ...settings.policy, rules: settings.policy?.rules ?? this.base.policy.rules },
+      limits: { ...this.base.limits, ...settings.limits },
+      effects: { ...this.base.effects, ...settings.effects },
+      idempotent: [...this.base.idempotent, ...(settings.idempotent ?? [])],
+      retentionDays: settings.retention_days ?? this.base.retentionDays,
+      onFailure: { ...this.base.onFailure, ...onFailureMap(settings.on_failure, "on_failure") },
+      // A tenant's MCP servers come from its settings, by URL only. stdio servers stay the operator's.
+      mcpServers: {
+        ...this.base.mcpServers,
+        ...Object.fromEntries(Object.entries(settings.tools?.mcp ?? {}).map(([name, spec]) => [name, { url: spec.url, ...(this.options.allowPrivateUrls ? {} : { publicOnly: true }) }])),
+      },
+    };
+    const slots = this.perTenant.get(id) ?? new Slots((this.options.concurrency ?? DEFAULT_CONCURRENCY).perTenant);
+    this.perTenant.set(id, slots);
+    return Byrote.open({
+      root: this.base.root,
+      config,
+      store,
+      ...(this.options.provider ? { provider: this.options.provider } : {}),
+      tools: () => this.toolsFor(id, config, settings),
+      gate: (fn) => this.total.run(() => slots.run(fn)),
+      providers: (role) => ((settings.llm ?? this.options.llm) === "callback"
+        ? callbackProvider({ callback: () => this.callback(), tenant: id, purpose: role === "compile" ? "compile" : role === "agent" ? "agent" : "step" })
+        : null),
+      triggerFor: async (workflow) => (await this.settings(id)).triggers?.[workflow] ?? null,
+    });
+  }
+
+  private async toolsFor(tenant: string, config: Config, settings: TenantSettings): Promise<ToolTransport> {
+    const sources: ToolTransport[] = [];
+    const callback = await this.callback();
+    if (callback && settings.tools?.callback !== false) {
+      sources.push(await callbackTools({ callback, tenant, effects: config.effects, idempotent: config.idempotent }));
+    }
+    if (Object.keys(config.mcpServers).length) sources.push(await connectServers(config));
+    return combine(sources);
+  }
+
+  /** MCP servers set through the API: http(s) URLs, not private addresses unless the operator allows them. */
+  private async check(settings: TenantSettings): Promise<void> {
+    onFailureMap(settings.on_failure, "on_failure");
+    for (const [name, spec] of Object.entries(settings.tools?.mcp ?? {})) {
+      const keys = Object.keys(spec);
+      if (keys.some((key) => key !== "url")) {
+        throw new ByroteError("CONFIG", `MCP server "${name}": only a url can be set through the API. Commands stay in the operator's config; send credentials through the callback`);
+      }
+      let url: URL;
+      try {
+        url = new URL(spec.url);
+      } catch {
+        throw new ByroteError("CONFIG", `MCP server "${name}": "${spec.url}" is not a URL`);
+      }
+      if (url.protocol !== "https:" && url.protocol !== "http:") throw new ByroteError("CONFIG", `MCP server "${name}": only http and https URLs`);
+      if (!this.options.allowPrivateUrls) await refusePrivate(name, url.hostname);
+    }
+  }
+
+  private async reopen(tenant: string): Promise<void> {
+    const open = this.tenants.get(tenant);
+    if (!open) return;
+    this.tenants.delete(tenant);
+    const worker = this.workers.get(tenant);
+    this.workers.delete(tenant);
+    await worker?.stop();
+    await (await open.catch(() => null))?.close();
+    if (worker) await this.startWorker(tenant);
+  }
+
+  private async reopenAll(): Promise<void> {
+    for (const tenant of [...this.tenants.keys()]) await this.reopen(tenant);
+  }
+
+  /** A tenant's triggers or active versions changed: arm them now. */
+  async refreshTriggers(tenant: string): Promise<void> {
+    const worker = this.workers.get(tenant);
+    if (worker) await worker.refresh();
+    else await this.startWorker(tenant);
+  }
+
+  private async syncWorkers(): Promise<void> {
+    for (const tenant of await Store.tenants(this.db)) if (!this.workers.has(tenant)) await this.startWorker(tenant).catch((error: Error) => this.options.onEvent?.(tenant, { type: "error", message: error.message }));
+  }
+
+  private async startWorker(tenant: string): Promise<void> {
+    const project = await this.tenant(tenant);
+    const worker = await project.worker((event) => this.options.onEvent?.(tenant, event));
+    this.workers.set(tenant, worker);
+    await worker.start();
+  }
+
+  /** The outbox, at least once: an event stays due until the platform answers 2xx. */
+  async deliver(): Promise<number> {
+    if (this.delivering) return 0;
+    this.delivering = true;
+    let sent = 0;
+    try {
+      const callback = await this.callback();
+      if (!callback) return 0;
+      for (const tenant of await Store.tenants(this.db)) {
+        const store = this.store(tenant);
+        for (const due of await store.dueEvents()) {
+          const reply = await postCallback(callback, { type: "event", id: due.id, tenant, event: due.event, ...(due.body as Record<string, Json>) }, 10_000).catch(() => null);
+          const ok = reply !== null && reply.status >= 200 && reply.status < 300;
+          await store.settleEvent(due.id, ok, due.attempts + 1);
+          if (ok) sent++;
+        }
+      }
+      return sent;
+    } finally {
+      this.delivering = false;
+    }
+  }
+}
+
+/** Refuses loopback, private, link-local, unique-local and cloud metadata addresses, after DNS. */
+async function refusePrivate(name: string, host: string): Promise<void> {
+  const bare = host.replace(/^\[|\]$/g, "");
+  const addresses = isIP(bare) ? [bare] : (await lookup(bare, { all: true }).catch(() => [])).map((entry) => entry.address);
+  if (!addresses.length) throw new ByroteError("CONFIG", `MCP server "${name}": ${host} does not resolve`);
+  for (const address of addresses) {
+    if (isPrivate(address)) throw new ByroteError("CONFIG", `MCP server "${name}": ${host} is a private address. The operator can allow these with BYROTE_ALLOW_PRIVATE_URLS=1`);
+  }
+}

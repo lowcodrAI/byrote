@@ -1,11 +1,11 @@
 import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
 import { sha256, signature, toJson } from "../canonical.js";
-import type { Config } from "../config.js";
+import { onFailureFor, type Config } from "../config.js";
 import { ByroteError, serializeError, type SerializedError } from "../errors.js";
 import { addCost, totalInput, type LlmProvider } from "../llm/provider.js";
 import { ToolFailure, type ToolTransport } from "../mcp/transport.js";
-import { authorize, type PolicyContext } from "../policy.js";
+import { authorize, type Permit, type PolicyContext } from "../policy.js";
 import { runSandboxed, StepFailure, Suspend, type BridgeCall } from "../sandbox/host.js";
 import { validate } from "../schema.js";
 import type { Store } from "../store.js";
@@ -18,10 +18,12 @@ export interface RuntimeDeps {
   store: Store;
   engine: DurableEngine;
   transport: ToolTransport;
-  config: Pick<Config, "policy" | "sandbox">;
+  config: Pick<Config, "policy" | "sandbox" | "onFailure">;
   /** Opened on first use: a workflow without llm() never needs a model. */
   llm: { step(): Promise<LlmProvider>; agent(): Promise<LlmProvider> };
   onLog?(runId: string, parts: Json): void;
+  /** Holds an attempt until it may run: a platform caps concurrent runs per tenant and in total. */
+  gate?<T>(fn: () => Promise<T>): Promise<T>;
 }
 
 export interface LlmRequest {
@@ -47,7 +49,8 @@ export class Runtime {
   constructor(private readonly deps: RuntimeDeps) {}
 
   async launch(): Promise<void> {
-    await this.deps.engine.launch((runId, step) => this.attempt(runId, step));
+    const gate = this.deps.gate ?? (<T>(fn: () => Promise<T>) => fn());
+    await this.deps.engine.launch((runId, step) => gate(() => this.attempt(runId, step)));
   }
 
   async close(): Promise<void> {
@@ -58,7 +61,7 @@ export class Runtime {
   // ── starting, waking, recovering ──────────────────────────────────────────
 
   /** Starts a run of the active version. A repeated dedupe key returns the original run. */
-  async start(workflow: string, input: Json, options: { trigger?: string; dedupeKey?: string; now?: number } = {}): Promise<Run> {
+  async start(workflow: string, input: Json, options: { trigger?: string; dedupeKey?: string; now?: number; actor?: string | null } = {}): Promise<Run> {
     const version = await this.deps.store.activeVersion(workflow);
     if (version === null) throw new ByroteError("STATE", `${workflow} has no active version: verify it, then approve it`);
     const bundle = await this.deps.store.getVersion(workflow, version);
@@ -69,6 +72,7 @@ export class Runtime {
       workflow, version, trigger: options.trigger ?? "manual", input: filled,
       ...(options.dedupeKey ? { dedupeKey: options.dedupeKey } : {}),
       ...(options.now ? { now: options.now } : {}),
+      ...(options.actor ? { actor: options.actor } : {}),
     });
     await this.deps.engine.dispatch(run.id, "start");
     return run;
@@ -105,7 +109,22 @@ export class Runtime {
     await this.deps.engine.dispatch(runId, `attempt-${run.attempts + 1}:${this.owner}`);
   }
 
+  /** Drops the engine's records of this tenant. The rows are the store's to erase. */
+  async erase(): Promise<void> {
+    await this.deps.engine.erase?.();
+  }
+
+  /**
+   * Continues a run: one whose process died, or one that failed because the user's connection to a tool was
+   * gone (TOOL_AUTH). The platform said that call had no effect, so it is made again once the user reconnects.
+   */
+  async resume(runId: string): Promise<void> {
+    await this.deps.store.reopenAfterAuth(runId);
+    await this.recover(runId);
+  }
+
   /** Retention: finished runs and what the engine remembers of them. */
+
   async prune(days: number): Promise<{ runs: number; steps: number; traces: number }> {
     const removed = await this.deps.store.prune(days);
     await this.deps.engine.prune?.(Date.now() - days * 86_400_000);
@@ -145,10 +164,12 @@ export class Runtime {
     const run = (await store.getRun(runId))!;
     const active = () => performance.now() - started;
     const progress = { step: "script" };
+    let journal: Journal | null = null;
     try {
       const bundle = await store.getVersion(run.workflow, run.version);
       this.checkDrift(bundle);
-      const journal = new Journal(this.deps, run, bundle, step, progress);
+      journal = new Journal(this.deps, run, bundle, step, progress);
+      const calls = journal;
       const { output } = await runSandboxed({
         js: bundle.js,
         input: run.input,
@@ -157,7 +178,7 @@ export class Runtime {
         limits: bundle.envelope.limits,
         driver: this.deps.config.sandbox.driver,
         signal: lost.signal,
-        onCall: (call) => journal.handle(call),
+        onCall: (call) => calls.handle(call),
         onLog: (parts) => this.deps.onLog?.(run.id, parts),
       });
       await store.settleRun(runId, this.owner, { status: "completed", output, activeMs: active() });
@@ -170,6 +191,9 @@ export class Runtime {
       // Whoever took the lease owns the outcome now.
       if (lost.signal.aborted) return "busy";
       const failure: SerializedError = { ...serializeError(error), step: progress.step };
+      if (journal && FALLS_BACK.has(failure.code) && onFailureFor(this.deps.config, run.workflow) === "agent") {
+        return await this.fallBack(run, journal, failure, active).catch((error: unknown) => (lost.signal.aborted ? "busy" : Promise.reject(error)));
+      }
       const owned = await store.settleRun(runId, this.owner, { status: "failed", error: failure, activeMs: active() });
       if (owned) await store.recordFailure(run, progress.step, failure);
       return "failed";
@@ -177,6 +201,32 @@ export class Runtime {
       clearInterval(heartbeat);
       for (const done of [...(this.settled.get(runId) ?? [])]) done();
     }
+  }
+
+  /** The rest of the run goes to an agent. The run says so, and what the agent cost. */
+  private async fallBack(run: Run, journal: Journal, failure: SerializedError, active: () => number): Promise<string> {
+    const { store } = this.deps;
+    const { outcome, seq } = await journal.fallback(failure);
+    if ("parked" in outcome) {
+      await store.settleRun(run.id, this.owner, { status: "waiting", activeMs: active() });
+      return "waiting";
+    }
+    if ("failed" in outcome) {
+      // The agent's own error code, so a lost connection can still be resumed once the user reconnects.
+      const error: SerializedError = {
+        code: outcome.failed.code, step: "agent:fallback", details: { failure: failure as unknown as Json },
+        message: `the script stopped (${failure.code}: ${failure.message}), and the agent that took over failed: ${outcome.failed.message}`,
+      };
+      const owned = await store.settleRun(run.id, this.owner, { status: "failed", error, activeMs: active() });
+      if (owned) await store.recordFailure(run, "agent:fallback", error);
+      return "failed";
+    }
+    const step = (await store.getStep(run.id, seq))!;
+    await store.settleRun(run.id, this.owner, {
+      status: "completed", output: outcome.ok, activeMs: active(),
+      fallback: { by: "agent", failure, seq, inputTokens: step.inputTokens, outputTokens: step.outputTokens, costUsd: step.costUsd },
+    });
+    return "completed";
   }
 
   private async lease(runId: string): Promise<boolean> {
@@ -338,12 +388,16 @@ class Journal {
 
     let output: Json;
     try {
-      const options = { idempotencyKey: sha256(`${store.tenant}:${this.run.id}:${seq}`) };
+      const options = { idempotencyKey: sha256(`${store.tenant}:${this.run.id}:${seq}`), context: { runId: this.run.id, step: seq, actor: this.run.actor } };
       output = effect === "read"
-        ? await this.readWithRetry(call, () => transport.invoke(decision.permit, call.name, call.args, options))
+        ? await this.readWithRetry(call, seq, () => transport.invoke(decision.permit, call.name, call.args, options))
         : await transport.invoke(decision.permit, call.name, call.args, options);
     } catch (error) {
-      if (error instanceof ToolFailure) return this.fail(seq, "intent", { code: "TOOL_ERROR", message: `${call.name}: ${error.message}` });
+      if (error instanceof ToolFailure) {
+        // The platform says the user's connection is gone: a known outcome the user can fix, then resume.
+        const code = error.code === "auth" ? "TOOL_AUTH" : "TOOL_ERROR";
+        return this.fail(seq, "intent", { code, message: `${call.name}: ${error.message}`, ...(this.run.actor ? { details: { actor: this.run.actor } } : {}) });
+      }
       if (effect === "read" || error instanceof ByroteError) {
         return this.fail(seq, "intent", { code: "TOOL_UNAVAILABLE", message: `${call.name}: ${(error as Error).message}` });
       }
@@ -361,14 +415,14 @@ class Journal {
     return { ok: output };
   }
 
-  private async readWithRetry(call: BridgeCall, first: () => Promise<Json>): Promise<Json> {
+  private async readWithRetry(call: BridgeCall, seq: number, first: () => Promise<Json>): Promise<Json> {
     for (let tries = 0; ; tries++) {
       try {
         if (tries === 0) return await first();
         // Permits are single-use, so a retry is authorized again.
         const again = authorize({ tool: call.name, args: call.args, effect: "read" }, this.policy);
         if (again.effect !== "allow") throw new ByroteError("POLICY_DENIED", again.reason);
-        return await this.deps.transport.invoke(again.permit, call.name, call.args);
+        return await this.deps.transport.invoke(again.permit, call.name, call.args, { context: { runId: this.run.id, step: seq, actor: this.run.actor } });
       } catch (error) {
         if (tries >= 2 || error instanceof ToolFailure || error instanceof ByroteError) throw error;
         await new Promise((resolve) => setTimeout(resolve, 200 * 4 ** tries));
@@ -402,47 +456,174 @@ class Journal {
     return { ok: result.ok };
   }
 
-  // ── agent() ───────────────────────────────────────────────────────────────
+  // ── agent() and the fallback agent ─────────────────────────────────────────
 
-  private async agent(seq: number, call: BridgeCall, sig: string, found: Step | null): Promise<Outcome> {
-    const { store } = this.deps;
+  private agent(seq: number, call: BridgeCall, sig: string, found: Step | null): Promise<Outcome> {
     const request = call.args as unknown as AgentStepRequest;
-    if (found?.status === "intent" || found?.status === "in_doubt") {
-      // An agent run is not replayable. A person decides whether to start it over.
-      const approval = found.status === "in_doubt" ? await store.getApproval(found.approvalId!) : null;
+    return this.agentStep(seq, call, sig, found, {
+      system: "You are finishing one step of an automated workflow that its script could not handle. Use only the tools you are given. Do exactly the task, nothing else, then report the result.",
+      task: request.context === undefined ? request.task : `${request.task}\n\nContext:\n${JSON.stringify(request.context, null, 2)}`,
+      ...(request.schema ? { schema: request.schema } : {}),
+    });
+  }
+
+  /**
+   * The script failed, and the workflow lets an agent finish the run. The agent gets the task, the journal so far
+   * and the failure; it has the version's tools only, under the same policy, and the writes already done are
+   * answered from the journal instead of being sent again.
+   */
+  async fallback(failure: SerializedError): Promise<{ outcome: Outcome; seq: number }> {
+    const seq = this.seq++;
+    const call: BridgeCall = { kind: "agent", name: "fallback", args: { failure: failure as unknown as Json } };
+    this.progress.step = "agent:fallback";
+    const outcome = await this.durable(`${seq}:agent:fallback`, async () => {
+      const sig = signature("agent:fallback", call.args);
+      const found = await this.deps.store.getStep(this.run.id, seq);
+      if (found && found.sig !== sig) return { failed: { code: "NON_DETERMINISM", message: `step ${seq} was ${found.kind} ${found.name}, but the run asked for its fallback agent` } } as Outcome;
+      if (found?.status === "done") return { ok: found.output } as Outcome;
+      if (found?.status === "error") return { failed: found.error! } as Outcome;
+      // Once per run, however often the fallback is resumed: every fallback is a failure someone should look at.
+      if (!found) await this.deps.store.recordFailure(this.run, failure.step ?? "script", failure);
+      const steps = await this.deps.store.listSteps(this.run.id);
+      const finished = steps.filter((step) => step.kind === "tool" && step.status === "done" && step.effect === "write").map((step) => ({ sig: signature(step.name, step.input), output: step.output }));
+      return this.agentStep(seq, call, sig, found, {
+        system: "You are finishing a run of an automated workflow. Its script stopped partway, and you take over from where it stopped. Use only the tools you are given. "
+          + "Writes the script already made are listed in the journal as done: they happened, so do not make them again. Do what is left of the task, nothing else, then report what you did and the result.",
+        task: [
+          `Task: ${this.bundle.envelope.description ?? this.bundle.envelope.name}`,
+          `Input:\n${clip(this.run.input)}`,
+          `The script, for reference:\n${this.bundle.source}`,
+          `Journal of the script's calls so far:\n${steps.map((step) => `#${step.seq} ${step.kind} ${step.name} ${step.status} input=${clip(step.input)}${step.output === null ? "" : ` output=${clip(step.output)}`}${step.error ? ` error=${step.error.code}: ${step.error.message}` : ""}`).join("\n") || "(none)"}`,
+          `Why the script stopped: ${failure.code}: ${failure.message}${failure.details === undefined ? "" : `\n${clip(failure.details as Json)}`}`,
+        ].join("\n\n"),
+        finished,
+      });
+    });
+    return { outcome, seq };
+  }
+
+  private async agentStep(seq: number, call: BridgeCall, sig: string, found: Step | null, plan: AgentPlan): Promise<Outcome> {
+    const { store, transport } = this.deps;
+    const run = this.run.id;
+    if (found?.status === "in_doubt") {
+      // One of the agent's writes was sent and never answered, and a person was asked whether it happened.
+      const approval = await store.getApproval(found.approvalId!);
       if (approval?.status === "pending") return { parked: approval.id };
-      if (approval?.status === "rejected") return this.fail(seq, "in_doubt", { code: "AGENT_ERROR", message: `${call.name} was not restarted` });
-      if (!approval) {
-        return this.park(seq, call, "intent", "in_doubt", `Restart the agent step ${call.name}?`, {
-          reason: "The process stopped while an agent was working. Its writes so far are not undone.", task: request.task,
-        });
+      if (approval?.status === "rejected") return this.fail(seq, "in_doubt", { code: "AGENT_ERROR", message: `${call.name} was stopped by ${approval.decidedBy}${approval.note ? `: ${approval.note}` : ""}` });
+      const answer = (approval?.response ?? {}) as { alreadyDone?: boolean; output?: Json };
+      for (const open of (await store.agentCalls(run, seq)).filter((each) => each.status === "intent")) {
+        await store.settleAgentCall(run, seq, open.n, answer.alreadyDone
+          ? { status: "done", output: answer.output ?? null }
+          : { status: "error", error: { code: "TOOL_ERROR", message: `${approval?.decidedBy ?? "a person"} checked: it did not happen` } });
       }
-      await store.moveStep(this.run.id, seq, "in_doubt", { status: "intent" });
+      await store.moveStep(run, seq, "in_doubt", { status: "intent" });
     }
     if (!found) await this.open(seq, call, sig, "write");
+
+    // What an earlier attempt left open. A read is simply made again; a write is settled before the agent goes on.
+    for (const open of (await store.agentCalls(run, seq)).filter((each) => each.status === "intent")) {
+      if (open.effect === "read") {
+        await store.settleAgentCall(run, seq, open.n, { status: "error", error: { code: "TOOL_UNAVAILABLE", message: "interrupted" } });
+      } else if (this.pinned.get(open.tool)?.idempotent) {
+        const retried = await this.agentInvoke(seq, open.n, open.tool, open.input, "write");
+        if ("stop" in retried) return this.stopAgent(seq, call, retried.stop);
+      } else {
+        return this.park(seq, call, "intent", "in_doubt", `Did ${open.tool} happen?`, {
+          reason: `An agent sent this write, and the process stopped before its result was recorded. Say whether it happened; the agent then goes on.`,
+          tool: open.tool, args: open.input,
+        }, sig);
+      }
+    }
+
+    const calls = await store.agentCalls(run, seq);
+    const reuse = [...(plan.finished ?? []), ...calls.filter((each) => each.status === "done" && each.effect === "write").map((each) => ({ sig: each.sig, output: each.output }))];
+    let next = calls.reduce((most, each) => Math.max(most, each.n + 1), 0);
+    const stop = new AbortController();
+    let stopped: AgentStop | null = null;
     const provider = await this.deps.llm.agent();
-    const tools = this.deps.transport.tools().filter((tool) => this.pinned.has(tool.name));
+    const tools = transport.tools().filter((tool) => this.pinned.has(tool.name));
     try {
       const result = await provider.runAgent({
-        system: "You are finishing one step of an automated workflow that its script could not handle. Use only the tools you are given. Do exactly the task, nothing else, then report the result.",
-        task: request.context === undefined ? request.task : `${request.task}\n\nContext:\n${JSON.stringify(request.context, null, 2)}`,
-        tools,
-        ...(request.schema ? { schema: request.schema } : {}),
+        system: plan.system, task: plan.task, tools, signal: stop.signal,
+        ...(plan.schema ? { schema: plan.schema } : {}),
         call: async (name, args) => {
+          if (stopped) throw new Error("the step has stopped");
           const effect = this.pinned.get(name)?.effect ?? "write";
+          const callSig = signature(name, args);
+          // A write that already happened, in this step or earlier in the run, is answered from the journal.
+          const done = effect === "write" ? reuse.findIndex((each) => each.sig === callSig) : -1;
+          if (done >= 0) return reuse.splice(done, 1)[0]!.output;
+          const n = next++;
           const decision = authorize({ tool: name, args, effect }, this.policy);
-          if (decision.effect === "allow") return this.deps.transport.invoke(decision.permit, name, args);
-          const why = decision.effect === "ask" ? "needs a person's approval, which an agent step cannot wait for" : "is denied";
-          throw new Error(`${name} ${why} (${decision.reason}). Do not retry it; report it instead.`);
+          if (decision.effect !== "allow") {
+            const why = decision.effect === "ask" ? "needs a person's approval, which an agent step cannot wait for" : "is denied";
+            await store.openAgentCall({ runId: run, seq, n, tool: name, sig: callSig, effect, input: args, status: "error", error: { code: "POLICY_DENIED", message: `${name} ${why}: ${decision.reason}` } });
+            throw new Error(`${name} ${why} (${decision.reason}). Do not retry it; report it instead.`);
+          }
+          await store.openAgentCall({ runId: run, seq, n, tool: name, sig: callSig, effect, input: args });
+          const answer = await this.agentInvoke(seq, n, name, args, effect, decision.permit);
+          if ("stop" in answer) {
+            stopped = answer.stop;
+            stop.abort();
+            throw new Error("the step has stopped");
+          }
+          if ("error" in answer) throw answer.error;
+          return answer.ok;
         },
       });
       const usage = { inputTokens: totalInput(result.usage), outputTokens: result.usage.outputTokens, costUsd: result.costUsd };
-      const output = request.schema ? result.json : result.text;
-      await store.moveStep(this.run.id, seq, "intent", { status: "done", output, usage });
+      const output = plan.schema ? result.json : result.text;
+      await store.moveStep(run, seq, "intent", { status: "done", output, usage });
       return { ok: output };
     } catch (error) {
+      if (stopped) return this.stopAgent(seq, call, stopped);
       return this.fail(seq, "intent", { code: "AGENT_ERROR", message: (error as Error).message });
     }
+  }
+
+  /** One of the agent's calls, journaled: the intent is on disk already, the result goes right after. */
+  private async agentInvoke(seq: number, n: number, name: string, args: Json, effect: Effect, permit?: Permit): Promise<{ ok: Json } | { error: Error } | { stop: AgentStop }> {
+    const { store, transport } = this.deps;
+    const run = this.run.id;
+    let granted = permit;
+    if (!granted) {
+      // A retry is authorized again: permits are single-use.
+      const decision = authorize({ tool: name, args, effect }, this.policy);
+      if (decision.effect !== "allow") {
+        await store.settleAgentCall(run, seq, n, { status: "error", error: { code: "POLICY_DENIED", message: `${name}: ${decision.reason}` } });
+        return { error: new Error(`${name} is no longer allowed: ${decision.reason}`) };
+      }
+      granted = decision.permit;
+    }
+    try {
+      const output = await transport.invoke(granted, name, args, {
+        idempotencyKey: sha256(`${store.tenant}:${run}:${seq}:${n}`), context: { runId: run, step: seq, actor: this.run.actor },
+      });
+      await store.settleAgentCall(run, seq, n, { status: "done", output });
+      return { ok: output };
+    } catch (error) {
+      if (error instanceof ToolFailure) {
+        const auth = error.code === "auth";
+        await store.settleAgentCall(run, seq, n, { status: "error", error: { code: auth ? "TOOL_AUTH" : "TOOL_ERROR", message: error.message } });
+        // The user's connection is gone: no agent can fix that, so the run stops for the user to reconnect.
+        if (auth) return { stop: { failed: { code: "TOOL_AUTH", message: `${name}: ${error.message}`, ...(this.run.actor ? { details: { actor: this.run.actor } } : {}) } } };
+        return { error };
+      }
+      if (effect === "read" || error instanceof ByroteError || this.pinned.get(name)?.idempotent) {
+        await store.settleAgentCall(run, seq, n, { status: "error", error: { code: "TOOL_UNAVAILABLE", message: (error as Error).message } });
+        return { error: error as Error };
+      }
+      // A write with no answer: its intent stays, and a person says whether it happened before anything else is sent.
+      return { stop: { doubt: { tool: name, args, reason: (error as Error).message } } };
+    }
+  }
+
+  private stopAgent(seq: number, call: BridgeCall, stop: AgentStop): Promise<Outcome> {
+    if ("failed" in stop) return this.fail(seq, "intent", stop.failed);
+    return this.park(seq, call, "intent", "in_doubt", `Did ${stop.doubt.tool} happen?`, {
+      reason: `An agent sent this write but no answer came back (${stop.doubt.reason}). Say whether it happened; the agent then goes on.`,
+      tool: stop.doubt.tool, args: stop.doubt.args,
+    }, signature(`${call.kind}:${call.name}`, call.args));
   }
 
   // ── journal transitions ───────────────────────────────────────────────────
@@ -479,8 +660,29 @@ class Journal {
   }
 }
 
+interface AgentPlan {
+  system: string;
+  task: string;
+  schema?: JsonSchema;
+  /** Writes made earlier in the run: a call with the same tool and arguments is answered with this output. */
+  finished?: { sig: string; output: Json }[];
+}
+
+/** Why an agent step stopped before the agent was done: a lost connection, or a write nobody knows happened. */
+type AgentStop = { failed: SerializedError } | { doubt: { tool: string; args: Json; reason: string } };
+
+/** A journal entry, short enough for a prompt. */
+const clip = (value: Json | undefined): string => {
+  const text = JSON.stringify(value ?? null);
+  return text.length > 2000 ? `${text.slice(0, 2000)}… (${text.length} characters)` : text;
+};
+
 /** Errors the script may not swallow: the run itself is no longer trustworthy. */
-const FATAL = new Set<SerializedError["code"]>(["NON_DETERMINISM", "OUTPUT_DRIFT"]);
+// A script may catch a tool failure, but not these: a lost connection is the user's to fix, then resume.
+const FATAL = new Set<SerializedError["code"]>(["NON_DETERMINISM", "OUTPUT_DRIFT", "TOOL_AUTH"]);
+
+/** Failures an agent may finish the run after. Never a lost connection, a denial or a rejection: those are a person's. */
+const FALLS_BACK = new Set<SerializedError["code"]>(["OUTPUT_DRIFT", "SCRIPT_ERROR", "TOOL_ERROR"]);
 
 interface StepUsage {
   inputTokens: number;

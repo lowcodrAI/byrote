@@ -54,3 +54,7 @@ node bench/agent.mjs --agent yours --runs 3 --save
 ## Style
 
 Small files, no framework. Comments say why. The command line prints facts in plain words. `byrote` is always lowercase.
+
+## Licence
+
+byrote is licensed under Apache-2.0. Anything you submit is accepted under the same licence, as its section 5 says, and you keep your copyright. There is no CLA to sign.

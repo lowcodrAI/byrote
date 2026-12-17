@@ -1,0 +1,35 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { expect, it } from "vitest";
+import { serveHttp } from "../src/mcp/serve.js";
+import { addressGuardedFetch, publicFetch } from "../src/mcp/transport.js";
+import { World } from "./helpers.js";
+
+it("a tenant's MCP URL is checked where the socket connects, so a name cannot rebind to a private address", async () => {
+  const server = createServer((_, response) => response.end("reached"));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    // "localhost" stands for a name that resolved to a public address when it was saved, and to loopback now.
+    await expect(publicFetch(`http://localhost:${port}/`)).rejects.toThrow(/private address/);
+    await expect(publicFetch(`http://127.0.0.1:${port}/`)).rejects.toThrow(/private address/);
+    await expect(publicFetch(`http://[::1]:${port}/`)).rejects.toThrow(/private address/);
+    const open = addressGuardedFetch(() => false);
+    expect(await (await open(`http://localhost:${port}/`)).text()).toBe("reached");
+  } finally {
+    server.close();
+  }
+});
+
+it("the guarded fetch carries a whole MCP session, streaming included", async () => {
+  const world = new World();
+  const endpoint = await serveHttp(world.tools, async (tool) => ({ tool }));
+  const client = new Client({ name: "byrote", version: "1" });
+  const fetch = addressGuardedFetch(() => false);
+  await client.connect(new StreamableHTTPClientTransport(new URL(endpoint.url), { requestInit: { headers: { authorization: `Bearer ${endpoint.token}` } }, fetch }) as never);
+  expect(await client.callTool({ name: "shop__list", arguments: {} })).toMatchObject({ content: [{ text: '{"tool":"shop.list"}' }] });
+  await client.close();
+  await endpoint.close();
+});

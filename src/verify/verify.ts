@@ -9,18 +9,19 @@ import { runSandboxed, StepFailure, type BridgeCall } from "../sandbox/host.js";
 import { validate } from "../schema.js";
 import { bundleHash } from "../store.js";
 import type { CheckResult, Json, Run, Step, Trace, TraceCall, VerificationReport, WorkflowVersion } from "../types.js";
-import { diffWrites, mutate, recordedWrites, Tape, type SimulatedWrite } from "./tape.js";
+import { coverWrites, diffWrites, mutate, pathOf, recordedWrites, Tape, type SimulatedWrite } from "./tape.js";
 
 export interface VerifyOptions {
   version: WorkflowVersion;
-  trace: Trace;
+  /** The version's recordings, the first one first. Each is replayed; fixtures come only from them. */
+  traces: Trace[];
   config: Pick<Config, "policy" | "sandbox">;
   /** Real judgments for llm() steps. Opened only if the script makes one. */
   llm(): Promise<LlmProvider>;
   /** Live servers: also runs against today's real data, with writes simulated. */
   live?: ToolTransport;
   /** A failed run to replay: the repaired script must get through what broke the old one. */
-  regression?: { run: Run; steps: Step[]; trace: Trace };
+  regression?: { run: Run; steps: Step[] };
   onCheck?(check: CheckResult): void;
 }
 
@@ -37,7 +38,8 @@ interface Pass {
  * except to answer the script's own llm() steps. No write leaves this function.
  */
 export async function verify(options: VerifyOptions): Promise<VerificationReport> {
-  const { version, trace, config } = options;
+  const { version, traces, config } = options;
+  if (traces.length === 0) throw new ByroteError("STATE", `${version.workflow} v${version.version} has no recording to verify against`);
   const started = Date.now();
   const checks: CheckResult[] = [];
   const add = (check: CheckResult): void => {
@@ -108,39 +110,61 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
   const hash = bundleHash(version.source, version.js, version.envelope);
   add({ id: "integrity", title: "bundle matches its content hash", status: hash === version.hash ? "pass" : "fail", detail: hash.slice(0, 12) });
 
-  // 2. Recorded reads in, recorded writes out.
-  const input: Json = {};
-  const invalidInput = validate(version.envelope.inputSchema, input);
-  const expected = recordedWrites(trace);
-  const base = invalidInput
-    ? { error: `input {} is not valid, so a property has no default: ${invalidInput}` }
-    : await attempt(() => pass(new Tape(trace.calls), trace.startedAt, input));
-  const replayTitle = "replays the recording in the sandbox";
-  if ("error" in base) {
-    add({ id: "replay", title: replayTitle, status: "fail", detail: base.error });
-  } else {
-    add({ id: "replay", title: replayTitle, status: "pass", detail: `${base.sequence.length} calls, ${base.driver}` });
-    const diff = diffWrites(expected, base.writes);
+  // 2. Each recording: its reads in, its writes out.
+  const base = traces.find((trace) => !trace.run) ?? traces[0]!;
+  const paths = new Set<string>();
+  let shown: SimulatedWrite[] = [];
+  for (const [i, trace] of traces.entries()) {
+    const id = (name: string) => (i === 0 ? name : `${name}:${i + 1}`);
+    const label = (title: string) => (traces.length > 1 ? `recording ${i + 1}${trace.run ? ` (run ${trace.run.id})` : ""}: ${title}` : title);
+    // A failed run stops partway: the reads it never made come from the first recording.
+    const calls = trace.run ? [...trace.calls, ...base.calls] : trace.calls;
+    // Validation fills in defaults, as it does for a real run.
+    const input: Json = structuredClone(trace.run?.input ?? {});
+    const invalidInput = validate(version.envelope.inputSchema, input);
+    const first = invalidInput
+      ? { error: trace.run ? `the run's input is no longer valid: ${invalidInput}` : `input {} is not valid, so a property has no default: ${invalidInput}` }
+      : await attempt(() => pass(new Tape(calls), trace.startedAt, input));
+    if ("error" in first) {
+      add({ id: id("replay"), title: label("replays the recording in the sandbox"), status: "fail", detail: first.error });
+      continue;
+    }
+    if (i === 0) shown = first.writes;
+    paths.add(pathOf(first.sequence));
+    add({ id: id("replay"), title: label("replays the recording in the sandbox"), status: "pass", detail: `${first.sequence.length} calls, ${first.driver}` });
+    const expected = recordedWrites(trace);
+    const diff = trace.run && !trace.run.completedBy ? coverWrites(expected, first.writes) : diffWrites(expected, first.writes);
     add({
-      id: "writes", title: "makes the writes the agent made",
+      id: id("writes"), title: label(trace.run ? "makes the writes the run made" : "makes the writes the agent made"),
       status: diff.mismatches.length ? "fail" : "pass",
-      detail: diff.mismatches.length ? diff.mismatches.slice(0, 20).join("\n") : `${expected.length} of ${expected.length} identical${diff.reworded.length ? " in structure and figures" : ""}`,
+      detail: diff.mismatches.length
+        ? diff.mismatches.slice(0, 20).join("\n")
+        : `${expected.length} of ${expected.length} identical${diff.reworded.length ? " in structure and figures" : ""}${trace.run && first.writes.length > expected.length ? `, then ${first.writes.length - expected.length} more` : ""}`,
     });
-    if (diff.reworded.length) add({ id: "prose", title: "prose is worded differently, read it before approving", status: "warn", detail: diff.reworded.join("\n") });
+    if (diff.reworded.length) add({ id: id("prose"), title: label("prose is worded differently, read it before approving"), status: "warn", detail: diff.reworded.join("\n") });
 
     // 3. Same inputs, same calls, in the same order.
-    const again = await attempt(() => pass(new Tape(trace.calls), trace.startedAt, input));
-    const same = !("error" in again) && canonical([again.sequence, again.output]) === canonical([base.sequence, base.output]);
-    add({ id: "determinism", title: "two replays are identical", status: same ? "pass" : "fail", ...("error" in again ? { detail: again.error } : { detail: sha256(canonical(base.sequence)).slice(0, 12) }) });
+    if (i === 0) {
+      const again = await attempt(() => pass(new Tape(calls), trace.startedAt, input));
+      const same = !("error" in again) && canonical([again.sequence, again.output]) === canonical([first.sequence, first.output]);
+      add({ id: "determinism", title: "two replays are identical", status: same ? "pass" : "fail", ...("error" in again ? { detail: again.error } : { detail: sha256(canonical(first.sequence)).slice(0, 12) }) });
+    }
 
     // 4. Different data must lead to different writes.
-    add(await checkNotCopied(trace, base, (calls) => attempt(() => pass(new Tape(calls), trace.startedAt, input, { novel: "stub" }))));
+    if (!trace.run) {
+      const check = await checkNotCopied(trace, first, (changed) => attempt(() => pass(new Tape(changed), trace.startedAt, input, { novel: "stub" })));
+      add({ ...check, id: id(check.id), title: label(check.title) });
+    }
   }
+  add({
+    id: "coverage", title: "paths the recordings cover", status: "pass",
+    detail: `${paths.size} ${paths.size === 1 ? "path" : "paths"} from ${traces.length} ${traces.length === 1 ? "recording" : "recordings"}`,
+  });
 
   // 5. A repair must survive the run that triggered it.
   if (options.regression) {
     const { run, steps } = options.regression;
-    const replayed = await attempt(() => pass(new Tape([...callsOf(steps), ...options.regression!.trace.calls]), run.now, run.input));
+    const replayed = await attempt(() => pass(new Tape([...callsOf(steps), ...base.calls]), run.now, run.input));
     add({
       id: "regression", title: `gets through the run that failed (${run.id})`,
       status: "error" in replayed ? "fail" : "pass", detail: "error" in replayed ? replayed.error : `${replayed.writes.length} writes simulated`,
@@ -148,9 +172,10 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
   }
 
   // 6. Today's real data, with every write simulated.
-  let shown = "error" in base ? [] : base.writes;
   if (options.live) {
-    const live = await attempt(() => pass(new Tape(trace.calls), Date.now(), input, { live: options.live! }));
+    const input: Json = {};
+    validate(version.envelope.inputSchema, input);
+    const live = await attempt(() => pass(new Tape(base.calls), Date.now(), input, { live: options.live! }));
     if (!("error" in live)) shown = live.writes;
     add({
       id: "dry-run", title: "dry run on live data, writes simulated",
@@ -168,6 +193,7 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
     writes: shown.map(({ tool, args }) => ({ tool, args, decision: evaluate({ tool, args, effect: "write" }, policy).effect })),
     llmCostUsd,
     durationMs: Date.now() - started,
+    coverage: { recordings: traces.length, paths: paths.size },
   };
 }
 
@@ -194,7 +220,7 @@ function readPath(value: Json, path: string): Json | undefined {
 }
 
 /** What a failed run really saw, as a recording. Drifted reads keep the output that broke the script. */
-function callsOf(steps: Step[]): TraceCall[] {
+export function callsOf(steps: Step[]): TraceCall[] {
   return steps
     .filter((step) => step.kind === "tool")
     .flatMap((step): TraceCall[] => {

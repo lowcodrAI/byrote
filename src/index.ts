@@ -8,6 +8,7 @@ export { AGENTS, installedAgents, type AgentId } from "./agents/index.js";
 export { adapterProvider, type AgentAdapter, type Job, type Launch, type Reading } from "./agents/agent.js";
 export { Recorder, record } from "./record/recorder.js";
 export { readSession, sessionTrace, type Session, type SessionCall } from "./record/import.js";
+export { draftCodeFirst, heldWrites, recordCodeFirst, sendCodeFirst, sendReport, type CodeFirstDraft, type SendEntry, type SendJournal, type CodeFirstOptions, type CodeFirstResult, type DraftStep, type HeldWrite } from "./record/code-first.js";
 export { compile, pinTools } from "./compile/compile.js";
 export { verify } from "./verify/verify.js";
 export { repair, unifiedDiff, type Repair } from "./repair/repair.js";

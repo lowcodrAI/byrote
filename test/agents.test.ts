@@ -34,7 +34,7 @@ describe.each(readdirSync(dir) as AgentId[])("%s", (id) => {
       workflow: trace.name, source, js: built.module!.js, traceId: null, parentVersion: null, generatedBy: id,
       envelope: { name: trace.name, trigger: { type: "manual" }, inputSchema: built.module!.inputSchema, permissions, policy: [], limits: DEFAULT_LIMITS },
     });
-    const report = await verify({ version, trace, config: { policy: { rules: [] }, sandbox: { driver: "auto" } } as never, llm: async () => { throw new Error("no model here"); } });
+    const report = await verify({ version, traces: [trace], config: { policy: { rules: [] }, sandbox: { driver: "auto" } } as never, llm: async () => { throw new Error("no model here"); } });
     expect(report.checks.filter((check) => check.status === "fail")).toEqual([]);
     await store.close();
   });

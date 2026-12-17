@@ -100,8 +100,11 @@ describe("there is no second door", () => {
   });
   it("every caller of the transport asks the policy in the same file", () => {
     const callers = having(/\.invoke\(/);
-    expect(callers).toEqual(["engine/runtime.ts", "record/recorder.ts", "triggers/worker.ts", "verify/verify.ts"]);
-    for (const { file, text } of files) if (callers.includes(file)) expect(text, file).toMatch(/authorize\(/);
+    expect(callers).toEqual(["engine/runtime.ts", "mcp/transport.ts", "record/code-first.ts", "record/recorder.ts", "triggers/worker.ts", "verify/verify.ts"]);
+    for (const { file, text } of files) if (callers.includes(file) && file !== "mcp/transport.ts") expect(text, file).toMatch(/authorize\(/);
+    // combine() hands the permit it was given to the source that offers the tool, which redeems it. It mints nothing.
+    const forwarded = files.find(({ file }) => file === "mcp/transport.ts")!.text.match(/\.invoke\([^)]*/g);
+    expect(forwarded).toEqual([".invoke(permit, name, args, options"]);
   });
 });
 

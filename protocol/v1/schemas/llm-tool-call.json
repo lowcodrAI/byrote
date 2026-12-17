@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "llm-tool-call.json",
+  "title": "LLM tool call",
+  "description": "A tool the model asks for, by its namespaced name.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "args": {}
+  },
+  "required": [
+    "id",
+    "name",
+    "args"
+  ]
+}

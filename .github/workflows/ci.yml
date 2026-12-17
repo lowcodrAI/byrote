@@ -27,6 +27,54 @@ jobs:
       - name: Tables and figures match the measurements
         run: npm run tables -- --check && npm run assets && git diff --exit-code -- '*.svg'
 
+  windows:
+    name: tests on windows, sqlite
+    runs-on: windows-latest
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  python:
+    name: python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy: { fail-fast: false, matrix: { python: ["3.10", "3.13"] } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm run build
+      - run: pipx install uv
+      - name: Types follow protocol/v1/schemas
+        run: node protocol/v1/gen/python.mjs --check
+      - name: SDK, example platform and conformance
+        working-directory: sdk/python
+        run: uv run --python ${{ matrix.python }} pytest -q
+
+  python-postgres:
+    name: python on postgres
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm run build
+      - run: pipx install uv
+      - name: SDK, example platform and conformance, against byrote server on Postgres
+        working-directory: sdk/python
+        run: uv run --python 3.13 pytest -q
+        env: { BYROTE_TEST_DATABASE_URL: "postgres://postgres:postgres@localhost:5432/postgres" }
+
   stranger:
     name: install and demo on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

@@ -1,0 +1,37 @@
+# cp .env.example .env && docker compose up
+name: byrote
+
+services:
+  server:
+    build: .
+    image: byrote-server:local
+    env_file: .env
+    environment:
+      BYROTE_DATABASE_URL: postgres://byrote:${POSTGRES_PASSWORD}@postgres:5432/byrote
+    ports:
+      # This machine only. Publish it wider once the key in .env is a real one.
+      - "127.0.0.1:${BYROTE_PORT:-8321}:8321"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: byrote
+      POSTGRES_DB: byrote
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U byrote -d byrote"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+volumes:
+  postgres:

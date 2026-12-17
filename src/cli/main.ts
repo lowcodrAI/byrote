@@ -78,10 +78,12 @@ const commands: Record<string, Command> = {
   },
 
   record: {
-    usage: 'record <name> "<task>" [--agent claude|codex|opencode|pi] [--model <m>] [--allow-writes]',
-    about: "Let an agent do the task once, and keep every call it makes",
-    options: { "allow-writes": { type: "boolean" }, ...AGENT_FLAGS },
-    run: ([name, task], flags) => withProject((project) => recordCommand(project, need(name, "a name"), need(task, "a task"), flags["allow-writes"] === true), flags),
+    usage: 'record <name> "<task>" [--code [--cron \'<expr>\' | --webhook /path | --trigger <file.json>]] [--agent claude|codex|opencode|pi] [--model <m>] [--allow-writes]',
+    about: "Let an agent do the task once, and keep every call it makes. --code: the model writes the module, and its run is the recording",
+    options: { "allow-writes": { type: "boolean" }, code: { type: "boolean" }, cron: { type: "string" }, timezone: { type: "string" }, webhook: { type: "string" }, trigger: { type: "string" }, quiet: { type: "boolean", short: "q" }, ...AGENT_FLAGS },
+    run: ([name, task], flags) => withProject((project) => flags.code
+      ? recordCodeCommand(project, need(name, "a name"), need(task, "a task"), flags)
+      : recordCommand(project, need(name, "a name"), need(task, "a task"), flags["allow-writes"] === true), flags),
   },
 
   import: {
@@ -159,20 +161,23 @@ const commands: Record<string, Command> = {
   },
 
   compile: {
-    usage: "compile <name> [--cron '<expr>' | --webhook /path | --trigger <file.json>] [--as <workflow>] [--agent <a>] [--model <m>]",
-    about: "Turn a recording into one typed module, and check it",
-    options: { cron: { type: "string" }, timezone: { type: "string" }, webhook: { type: "string" }, trigger: { type: "string" }, as: { type: "string" }, quiet: { type: "boolean", short: "q" }, ...AGENT_FLAGS },
-    run: ([ref], flags) => withProject(async (project) => {
-      const name = need(ref, "the name of a recording");
+    usage: "compile <recording...> [--only] [--cron '<expr>' | --webhook /path | --trigger <file.json>] [--as <workflow>] [--agent <a>] [--model <m>]",
+    about: "Turn recordings into one typed module, and check it against each",
+    options: { cron: { type: "string" }, timezone: { type: "string" }, webhook: { type: "string" }, trigger: { type: "string" }, as: { type: "string" }, only: { type: "boolean" }, quiet: { type: "boolean", short: "q" }, ...AGENT_FLAGS },
+    run: (refs, flags) => withProject(async (project) => {
+      const name = need(refs[0], "the name of a recording");
       const trace = await project.trace(name);
-      title("compile", `${trace.name} · ${trace.calls.length} calls → 1 module`);
+      const earlier = flags.only ? [] : await project.recordings((flags.as as string | undefined) ?? trace.name);
+      const count = new Set([...earlier.map((each) => each.id), ...(await Promise.all(refs.map((ref) => project.trace(ref)))).map((each) => each.id)]).size;
+      title("compile", count === 1 ? `${trace.name} · ${trace.calls.length} calls → 1 module` : `${(flags.as as string | undefined) ?? trace.name} · ${count} recordings → 1 module`);
       const ticker = new Ticker();
       const started = Date.now();
       let now = "generating";
       const timer = setInterval(() => ticker.set(`${ink.accent("●")} ${ink.bold(ms(Date.now() - started))}  ${ink.dim(now)}`), 100);
       const trigger = readTrigger(flags);
-      const result = await project.compile(name, {
+      const result = await project.compile(refs, {
         ...(flags.as ? { name: flags.as as string } : {}),
+        ...(flags.only ? { only: true } : {}),
         ...(trigger ? { trigger } : {}),
         onProgress: ({ try: n, stage, problems }) => {
           now = `${stage}, try ${n}`;
@@ -190,6 +195,7 @@ const commands: Record<string, Command> = {
         report.checks.filter((check) => check.status === "fail").forEach(checkLine);
         return 1;
       }
+      if (report.coverage) say(ink.dim(`covers ${report.coverage.paths} ${report.coverage.paths === 1 ? "path" : "paths"} from ${report.coverage.recordings} ${report.coverage.recordings === 1 ? "recording" : "recordings"}`));
       say(ink.dim(`Next: byrote verify ${version.workflow}`));
     }, flags),
   },
@@ -301,13 +307,13 @@ const commands: Record<string, Command> = {
     }),
   },
   repair: {
-    usage: "repair <investigation> [--agent <a>] [--model <m>]",
+    usage: "repair <investigation> [--keep-run-out] [--agent <a>] [--model <m>]",
     about: "Have a fix proposed, verified and shown as a diff. You approve it",
-    options: AGENT_FLAGS,
+    options: { "keep-run-out": { type: "boolean" }, ...AGENT_FLAGS },
     run: ([id], flags) => withProject(async (project) => {
       title("repair", need(id, "an investigation id"));
       const ticker = new Ticker();
-      const result = await project.repair(id!, (message) => ticker.set(ink.dim(`${message}…`)));
+      const result = await project.repair(id!, (message) => ticker.set(ink.dim(`${message}…`)), flags["keep-run-out"] ? { addRun: false } : {});
       ticker.stop();
       say(result.explanation);
       say();
@@ -343,6 +349,51 @@ const commands: Record<string, Command> = {
         process.once("SIGTERM", resolve);
       });
       await worker.stop();
+    }),
+  },
+  server: {
+    usage: "server [--port 8321]",
+    about: "Serve the platform protocol: every tenant of an agent platform, over HTTP",
+    options: { port: { type: "string" } },
+    run: async (_, flags) => {
+      const key = process.env.BYROTE_API_KEY ?? "";
+      if (key.length < 16) {
+        // A first run, not a fault: one line that says what to do, no usage text.
+        process.stderr.write(`byrote server needs BYROTE_API_KEY${key ? " of 16 characters or more" : ""}. Make one with: export BYROTE_API_KEY=$(openssl rand -hex 32)\n`);
+        return 1;
+      }
+      const { startPlatformServer } = await import("../platform/start.js");
+      const started = await startPlatformServer({ env: process.env, port: Number(flags.port ?? process.env.PORT ?? 8321), log: say });
+      await new Promise<void>((resolve) => {
+        process.once("SIGINT", resolve);
+        process.once("SIGTERM", resolve);
+      });
+      await started.close();
+      return 0;
+    },
+  },
+  recordings: {
+    usage: "recordings <workflow> [--drop <recording>]",
+    about: "The recordings a workflow compiles from, and the paths they cover",
+    options: { drop: { type: "string" } },
+    run: ([name], flags) => withProject(async (project) => {
+      const workflow = need(name, "a workflow");
+      if (flags.drop) {
+        const trace = await project.trace(flags.drop as string);
+        if (!(await project.store.dropRecording(workflow, trace.id))) throw new ByroteError("NOT_FOUND", `${trace.id} is not one of ${workflow}'s recordings`);
+        say(`${trace.id} no longer joins ${workflow}'s compiles. The versions verified against it keep it.`);
+        return 0;
+      }
+      const traces = await project.recordings(workflow);
+      if (traces.length === 0) return void say(`${workflow} has no recording yet.`);
+      for (const trace of traces) {
+        const writes = trace.calls.filter((call) => call.effect === "write" && call.error === undefined).length;
+        const from = trace.run ? `run ${trace.run.id}${trace.run.completedBy ? ", finished by an agent" : ", failed"}` : `${trace.source}, ${trace.model}`;
+        say(`${pad(trace.id, 24)} ${new Date(trace.startedAt).toISOString().slice(0, 16).replace("T", " ")}  ${pad(`${trace.calls.length} calls, ${writes} ${writes === 1 ? "write" : "writes"}`, 22)} ${ink.dim(from)}`);
+      }
+      const latest = (await project.store.activeVersion(workflow)) ?? (await project.store.latestVersion(workflow));
+      const report = latest === null ? null : await project.store.latestVerification(workflow, latest);
+      if (report?.coverage) say(ink.dim(`v${latest} covers ${report.coverage.paths} ${report.coverage.paths === 1 ? "path" : "paths"} from ${report.coverage.recordings} ${report.coverage.recordings === 1 ? "recording" : "recordings"}`));
     }),
   },
   list: {
@@ -454,6 +505,66 @@ export async function recordCommand(project: Byrote, name: string, task: string,
   } finally {
     clearInterval(timer);
     ticker.stop();
+  }
+}
+
+export async function recordCodeCommand(project: Byrote, name: string, task: string, flags: Flags): Promise<number | void> {
+  const provider = await project.provider("agent");
+  title("record --code", `${name} · ${provider.id} · ${provider.model}`);
+  say(wrap(clip(task, 400)).join("\n"));
+  say();
+  const ticker = new Ticker();
+  const started = Date.now();
+  let now = "writing, try 1";
+  const tick = () => ticker.set(`${ink.accent("●")} ${ink.bold(ms(Date.now() - started))}  ${ink.dim(now)}`);
+  const timer = setInterval(tick, 100);
+  const pause = () => {
+    clearInterval(timer);
+    ticker.stop();
+  };
+  const trigger = readTrigger(flags);
+  const allow = flags["allow-writes"] === true;
+  try {
+    const { recording, compiled } = await project.recordCode({
+      name, task, ...(trigger ? { trigger } : {}),
+      confirm: async (tool, args, reason) => {
+        if (allow) return true;
+        pause();
+        return confirm(`${ink.accent("read")} ${tool} ${short(args)} ${ink.dim(`(${reason})`)}`);
+      },
+      confirmWrites: async (writes) => {
+        pause();
+        say(`The module ran. It would make ${writes.length} ${writes.length === 1 ? "write" : "writes"}:`);
+        for (const write of writes) say(`  ${ink.accent("write")} ${ink.bold(write.tool)} ${ink.dim(short(write.args, Math.max(20, (process.stdout.columns ?? 100) - write.tool.length - 12)))}`);
+        if (allow) return true;
+        return confirm("Send these writes now, once, and keep this run as the recording?");
+      },
+      onProgress: ({ try: n, stage, detail }) => {
+        now = `${stage}, try ${n}`;
+        if (stage === "failed" || stage === "ran") ticker.print(`${stage === "failed" ? ink.accent("!") : ink.ok("→")} try ${n}: ${stage === "ran" ? "ran to the end" : "stopped"}${detail ? `, ${clip(detail, 100)}` : ""}`);
+        tick();
+      },
+      onCompile: ({ try: n, stage, problems }) => {
+        if (problems?.length) say(`${ink.accent("!")} verify, try ${n}: ${clip(problems[0]!, 100)}`);
+        else if (stage === "generating") say(ink.dim(`The module failed verification. Asking the model to fix it from the recording, try ${n}.`));
+      },
+    });
+    pause();
+    const { trace } = recording;
+    const { version, report } = compiled;
+    const tokens = totalInput(recording.usage) + recording.usage.outputTokens + totalInput(compiled.usage) + compiled.usage.outputTokens;
+    const cost = recording.costUsd === null || compiled.costUsd === null ? null : recording.costUsd + compiled.costUsd;
+    if (!flags.quiet) say(highlight(version.source));
+    say(ink.dim("─".repeat(58)));
+    say(`recorded ${ink.bold(String(trace.calls.length))} calls from ${recording.tries} ${recording.tries === 1 ? "module" : "modules"}  ${ms(Date.now() - started)}  ${count(tokens || null)} tokens  ${ink.bold(cost === null ? "cost not reported" : usd(cost))}`);
+    say(`${version.workflow} ${ink.bold(`v${version.version}`)}  ${ink.dim(version.hash.slice(0, 12))}  ${compiled.tries === 1 ? "as the model wrote it" : `fixed from the recording in ${compiled.tries - 1} ${compiled.tries === 2 ? "try" : "tries"}`}`);
+    if (report.status === "failed") {
+      report.checks.filter((check) => check.status === "fail").forEach(checkLine);
+      return 1;
+    }
+    say(ink.dim(`Next: byrote verify ${version.workflow}`));
+  } finally {
+    pause();
   }
 }
 
@@ -580,6 +691,9 @@ function showRun(run: Run): void {
   say(ink.dim("─".repeat(58)));
   if (run.output !== null) say(clip(JSON.stringify(run.output), 240));
   if (run.error) say(`${ink.fail(run.error.code)} at ${run.error.step}${run.error.step === "script" ? `: ${run.error.message}` : ""}`);
+  if (run.fallback) {
+    say(`${ink.accent("!")} the script stopped at ${run.fallback.failure.step} (${run.fallback.failure.code}), and an agent finished the run for ${usd(run.fallback.costUsd)}. An investigation is open: byrote investigations`);
+  }
   if (run.status !== "completed") say(`${status(run)} ${run.status}`);
 }
 
@@ -604,8 +718,8 @@ function help(): void {
     ["start here", ["demo", "init", "doctor"]],
     ["the loop", ["record", "import", "proxy", "compile", "verify", "approve", "reject", "run"]],
     ["for agents", ["mcp", "expose", "unexpose"]],
-    ["operate", ["serve", "approvals", "runs", "timeline", "receipt", "resume", "prune"]],
-    ["repair", ["investigations", "repair", "diff"]],
+    ["operate", ["serve", "server", "approvals", "runs", "timeline", "receipt", "resume", "prune"]],
+    ["repair", ["investigations", "repair", "recordings", "diff"]],
     ["inspect", ["list", "show", "export", "import"]],
   ];
   for (const [name, members] of groups) {

@@ -1,0 +1,38 @@
+# byrote server
+
+`byrote server` serves every tenant of one agent platform from one process, over the [v1 protocol](https://github.com/lowcodrAI/byrote/tree/main/protocol/v1). One database, one durable engine, one worker that fires every tenant's triggers. A tenant comes into being the first time the platform names it.
+
+```bash
+BYROTE_API_KEY=$(openssl rand -hex 24) npx byrote server --port 8321
+```
+
+That is all it needs: without `BYROTE_DATABASE_URL` it keeps its data in `.byrote/platform.db` (SQLite).
+
+## Environment
+
+| Variable | |
+|---|---|
+| `BYROTE_API_KEY` | Required, 16 characters or more. The platform sends it as `Authorization: Bearer`. |
+| `BYROTE_APPROVER_KEY` | When set, only this key decides approvals, and the API key cannot. Keep it away from anything an agent can reach. |
+| `BYROTE_DATABASE_URL` | `postgres://…` for Postgres, with DBOS as the durable engine. Otherwise a SQLite path. |
+| `BYROTE_CALLBACK_URL`, `BYROTE_CALLBACK_SECRETS` | The platform's callback, and its secrets, comma-separated: byrote signs with the first. `PUT /v1/callback` overrides both. |
+| `BYROTE_LLM` | `callback`: `llm()`, `agent()`, compile and repair use the platform's model through `llm.complete`. A tenant's config can say otherwise with `"llm"`. |
+| `BYROTE_RUNS_PER_TENANT`, `BYROTE_RUNS_TOTAL` | Concurrent runs, per tenant (4) and in all (32), so one tenant cannot starve the others. |
+| `BYROTE_MAX_BODY_BYTES`, `BYROTE_MAX_OUTPUT_BYTES` | Request bodies and recorded tool outputs, 1 MiB each by default. Over it: 413, `TOO_LARGE`. |
+| `BYROTE_SEND_LEASE_MS` | How long a code-first draft's send may go without a sign of life before it is taken as dead: 60000 by default. The sender renews it while it sends. |
+| `BYROTE_SANDBOX` | `isolated-vm` or `quickjs` to require one. By default byrote uses isolated-vm and falls back to QuickJS when it cannot load. The server checks at start and says which: `byrote server on :8321 (postgres, sandbox isolated-vm)`. |
+| `BYROTE_ALLOW_PRIVATE_URLS` | `1` lets a tenant's MCP server URL point at a private, loopback or link-local address. Off by default. Otherwise the address is checked on every connection, where the socket connects, so DNS rebinding cannot reach one. |
+
+## Isolation
+
+Every statement filters on the tenant, and each tenant's store is bound to its id. An id that belongs to another tenant answers 404, never 403, so a tenant cannot even learn that it exists. `DELETE /v1/tenants/{tenant}` erases every row of that tenant, in every table, and its records in the durable engine; `test/platform.test.ts` checks that nothing is left.
+
+## Supabase
+
+byrote runs on Supabase's Postgres as it is. Every `br_*` table has row-level security turned on and no policy, so `anon` and `authenticated` see nothing through the Data API, and byrote, which owns the tables, works as usual. `bench/supabase-rls.sh` shows it on Supabase's own image (`public.ecr.aws/supabase/postgres:17.11.0.006`) behind PostgREST: the platform suites pass, every `br_*` table reads `[]` as anon and as a signed-in user, and an insert is refused.
+
+- Connect with the **session pooler**, port **5432**, or directly. Not the transaction pooler on 6543: DBOS and byrote's migration lock need a session.
+- Turn on SSL: `?sslmode=verify-full&sslrootcert=/path/to/supabase-ca.crt`, with the CA certificate from the project's database settings.
+- Keep the tables out of an exposed schema if you prefer: set `search_path` in the URL, `?options=-c%20search_path%3Dbyrote`, after `create schema byrote`.
+
+Not verified here: a hosted Supabase project. The check above uses Supabase's image locally.

@@ -22,7 +22,12 @@ export type ErrorCode =
   | "CONFIG"
   | "NOT_FOUND"
   | "STATE"
-  | "IMPORT_REFUSED";
+  | "IMPORT_REFUSED"
+  | "TOOL_AUTH"
+  | "RECORDING_REFUSED"
+  | "TOO_LARGE"
+  | "UNAUTHORIZED"
+  | "FORBIDDEN";
 
 export class ByroteError extends Error {
   override readonly name: string = "ByroteError";

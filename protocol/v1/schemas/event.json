@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "event.json",
+  "title": "event",
+  "description": "Sent at least once from a durable outbox. The id, and Byrote-Delivery, are the same on every retry.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "event"
+    },
+    "id": {
+      "type": "string"
+    },
+    "tenant": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "event": {
+      "type": "string",
+      "description": "run.completed, run.failed, approval.requested, investigation.opened. New types may come within v1: acknowledge what you do not know."
+    },
+    "actor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The platform's end user, opaque to byrote. Echoed, never authorized."
+    }
+  },
+  "required": [
+    "type",
+    "id",
+    "tenant",
+    "event"
+  ]
+}

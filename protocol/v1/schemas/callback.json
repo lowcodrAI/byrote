@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "callback.json",
+  "title": "Callback",
+  "description": "PUT /v1/callback. byrote signs with the first secret.",
+  "type": "object",
+  "properties": {
+    "url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 16
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "url",
+    "secrets"
+  ]
+}

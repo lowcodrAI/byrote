@@ -1,0 +1,15 @@
+{
+  "name": "byrote",
+  "description": "byrote's skills for Claude Code: turn recurring agent tasks into verified workflows, repair them, and run byrote for a platform.",
+  "owner": {
+    "name": "Lowcodr Studio",
+    "url": "https://studio.lowcodr.fr"
+  },
+  "plugins": [
+    {
+      "name": "byrote",
+      "source": "./plugins/byrote",
+      "description": "Record a recurring agent task once, compile it into one typed workflow, verify it, run it without a model, and repair it when it breaks."
+    }
+  ]
+}

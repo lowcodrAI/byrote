@@ -150,7 +150,9 @@ describe("what an agent cannot do", () => {
     }
     const extras = { workflow: "sync", recording: "sync", name: "sync", task: "t", run_id: "x", tool: "shop__list", arguments: {}, summary: "s", approved: true, by: "Ada", exposed: true, version: 1, policy: "allow", activate: true };
     for (const name of await agent.names()) await agent.call(name, extras).catch(() => undefined);
-    expect(await agent.call("byrote_verify", { workflow: "sync" })).toMatchObject({ status: "passed" });
+    // The agent's own one-call recording joined the compile, and disagrees with the first one: failing is right.
+    expect(await agent.call("byrote_verify", { workflow: "sync" })).toMatchObject({ status: "failed" });
+    expect((await bench.project.recordings("sync")).map((trace) => trace.calls.length)).toEqual([3]);
     const [workflow] = await bench.project.store.listWorkflows();
     expect(workflow).toMatchObject({ name: "sync", activeVersion: null, exposed: false });
     expect((await bench.project.store.listApprovals({})).every((item) => item.status === "pending")).toBe(true);

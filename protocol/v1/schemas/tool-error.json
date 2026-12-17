@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tool-error.json",
+  "title": "Tool error",
+  "description": "An error reply means the call had no effect.",
+  "type": "object",
+  "properties": {
+    "message": {
+      "type": "string"
+    },
+    "code": {
+      "type": "string",
+      "description": "auth: the run fails with TOOL_AUTH. rate_limited: byrote waits retry_after_s and calls again."
+    },
+    "retry_after_s": {
+      "type": "number",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "message"
+  ]
+}

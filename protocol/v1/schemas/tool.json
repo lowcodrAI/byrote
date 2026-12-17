@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tool.json",
+  "title": "Tool",
+  "description": "A tool the platform offers. A missing effect means write.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[^.]+\\..+$"
+    },
+    "description": {
+      "type": "string"
+    },
+    "input_schema": {
+      "type": "object"
+    },
+    "output_schema": {
+      "type": "object"
+    },
+    "effect": {
+      "enum": [
+        "read",
+        "write"
+      ]
+    },
+    "idempotent": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "name",
+    "input_schema"
+  ]
+}

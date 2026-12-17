@@ -15,8 +15,9 @@
 | Command | |
 | --- | --- |
 | `byrote record <name> "<task>" [--agent claude\|codex\|opencode\|pi] [--model <m>] [--allow-writes]` | Let an agent do the task once, and keep every call it makes |
+| `byrote record <name> "<task>" --code [--cron '<expr>' \| --webhook /path \| --trigger <file.json>]` | [Code-first](./agents#code-first): the model writes the module, its run is the recording, and the module is verified against it |
 | `byrote proxy <name> [--allow-writes]` | Record from your own agent: an MCP server that wraps your MCP servers |
-| `byrote compile <name> [--cron '<expr>' \| --webhook /path \| --trigger <file.json>] [--as <workflow>] [--agent <a>] [--model <m>]` | Turn a recording into one typed module, and check it |
+| `byrote compile <recording...> [--only] [--cron '<expr>' \| --webhook /path \| --trigger <file.json>] [--as <workflow>] [--agent <a>] [--model <m>]` | Turn recordings into one typed module, and check it against each |
 | `byrote verify <workflow> [--version <n>] [--offline]` | Judge a version against the recording, then against live data with writes held back |
 | `byrote approve <approval\|workflow> [--by <name>] [--note <text>] [--already-done [--output <json>]]` | Approve a version, a held write, or a paused step |
 | `byrote reject <approval\|workflow> [--by <name>] [--note <text>]` | Say no |
@@ -47,7 +48,8 @@
 | Command | |
 | --- | --- |
 | `byrote investigations` | Failures, grouped by workflow, step and error |
-| `byrote repair <investigation> [--agent <a>] [--model <m>]` | Have a fix proposed, verified and shown as a diff. You approve it |
+| `byrote repair <investigation> [--keep-run-out] [--agent <a>] [--model <m>]` | Have a fix proposed, verified and shown as a diff. You approve it |
+| `byrote recordings <workflow> [--drop <recording>]` | The recordings a workflow compiles from, and the paths they cover |
 | `byrote diff <workflow> <from> <to>` | Compare two versions |
 
 ## Inspect

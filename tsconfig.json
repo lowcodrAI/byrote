@@ -2,8 +2,10 @@
   "compilerOptions": {
     "target": "ES2023", "module": "NodeNext", "moduleResolution": "NodeNext", "lib": ["ES2023"], "types": ["node"],
     "strict": true, "noUncheckedIndexedAccess": true, "noImplicitOverride": true, "noUnusedLocals": true, "noUnusedParameters": true,
-    "verbatimModuleSyntax": true, "skipLibCheck": true, "declaration": true, "noEmit": true
+    "verbatimModuleSyntax": true, "skipLibCheck": true, "declaration": true, "noEmit": true,
+    // Examples and tests import the package by name. Typed from the source, so a fresh clone type-checks before any build.
+    "paths": { "byrote": ["./src/index.ts"], "byrote/platform": ["./src/platform/sdk.ts"] }
   },
-  "include": ["src", "test"],
+  "include": ["src", "test", "examples/platform-typescript"],
   "exclude": ["test/fixtures"]
 }

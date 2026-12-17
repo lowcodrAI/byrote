@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "recording-call.json",
+  "title": "Recorded call",
+  "description": "POST /recordings/{id}/calls: one call the platform's agent made, with its real output.",
+  "type": "object",
+  "properties": {
+    "tool": {
+      "type": "string"
+    },
+    "args": {},
+    "output": {},
+    "error": {
+      "type": "string"
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "tool"
+  ]
+}

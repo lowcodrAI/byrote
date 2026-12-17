@@ -96,6 +96,38 @@ export function diffWrites(expected: SimulatedWrite[], actual: SimulatedWrite[])
   return { mismatches, reworded };
 }
 
+/**
+ * For a recording made from a run: every write the run made must be made again, in substance.
+ * More writes may follow, since a failed run shows only the start of the job.
+ */
+export function coverWrites(expected: SimulatedWrite[], actual: SimulatedWrite[]): WriteDiff {
+  const mismatches: string[] = [];
+  const reworded: string[] = [];
+  const left = [...actual];
+  const unmatched = expected.filter((write) => {
+    const index = left.findIndex((candidate) => candidate.tool === write.tool && canonical(candidate.args) === canonical(write.args));
+    if (index === -1) return true;
+    left.splice(index, 1);
+    return false;
+  });
+  for (const write of unmatched) {
+    const index = left.findIndex((candidate) => candidate.tool === write.tool);
+    if (index === -1) {
+      mismatches.push(`${write.tool}: the run wrote ${canonical(write.args).slice(0, 300)}, and the script makes no such write`);
+      continue;
+    }
+    compare(write.tool, write.args, left[index]!.args, mismatches, reworded);
+    left.splice(index, 1);
+  }
+  return { mismatches, reworded };
+}
+
+/** The order of tools a replay called, repeats in a row counted once. */
+export function pathOf(sequence: string[]): string {
+  const tools = sequence.map((key) => key.slice(0, key.indexOf("\n")));
+  return tools.filter((tool, i) => tool !== tools[i - 1]).join(" > ");
+}
+
 function compare(tool: string, want: Json, got: Json, mismatches: string[], reworded: string[]): void {
   const a = new Map(leaves(want).map((leaf) => [leaf.path, leaf.value]));
   const b = new Map(leaves(got).map((leaf) => [leaf.path, leaf.value]));

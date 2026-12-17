@@ -42,4 +42,4 @@ Finished runs, and recordings no version uses, are deleted after `retentionDays`
 
 ## Tenants
 
-Set `BYROTE_TENANT`, or `tenant` in the config. Each process works for one tenant, and every query filters on it.
+Set `BYROTE_TENANT`, or `tenant` in the config. Each `byrote serve` process works for one tenant, and every query filters on it. To serve every tenant of a platform from one process, use [`byrote server`](/server).

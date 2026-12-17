@@ -17,6 +17,19 @@ export default async function run(input: InputOf<typeof inputSchema>, { tools, l
 
 `InputOf`, `WorkflowContext` and the types of every tool are declared for you. The module is type checked before it is accepted.
 
+## Several recordings
+
+One recording shows one path through a task. A day with no items, or with a refund, may take another. Record the task again on such a day, and compile from both:
+
+```bash
+npx byrote record payouts-to-sheet "Copy yesterday's payouts to the sheet, flag anomalies"
+npx byrote compile payouts-to-sheet
+```
+
+`compile` takes the workflow's recordings and the new one, and asks for one module that reproduces every one. Verification replays each, and counts the paths they cover. A recording joins the workflow only when its version passes, so a bad recording never weighs on the next compile. Name several at once with `byrote compile <recording> <recording>`; leave the earlier ones out with `--only`. `byrote recordings <workflow>` lists them, and `--drop` takes one out of later compiles.
+
+A path is the order of tools a replay called, with repeats of one tool in a row counted once: a day with 3 payouts and a day with 40 share a path. Recordings of one task share their parameters; each replays with the defaults, on its own clock.
+
 ## `tools.server.tool(args)`
 
 A durable call to an MCP tool. Once it has finished it is never made again, even after a crash. Writes go through the [policy](./policy), and an `ask` pauses the run until someone decides.
@@ -40,7 +53,7 @@ Pauses the run until a person answers. It can wait for days: nothing is kept in 
 
 ## `agent({ name, task, context, schema })`
 
-Hands one step back to a full agent, limited to the tools this version was granted. Use it for the case the script cannot cover.
+Hands one step back to a full agent, limited to the tools this version was granted. Use it for the case the script cannot cover. Each tool call the agent makes is journaled on its own, like a script's, so an agent restarted after a crash or a lost connection is answered from the journal for the writes it already made, and does not make them again.
 
 ## What a script cannot do
 

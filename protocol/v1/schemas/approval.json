@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "approval.json",
+  "title": "Approval",
+  "description": "A version to activate, or a pause in a run. GET /approvals/{id} adds the verification report and the diff to the parent version.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "version",
+        "step"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "workflow": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    },
+    "run_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
+    "details": {},
+    "status": {
+      "enum": [
+        "pending",
+        "approved",
+        "rejected"
+      ]
+    },
+    "decided_by": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "created_at": {
+      "type": "integer"
+    },
+    "decided_at": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "verification": {},
+    "diff": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "workflow",
+    "version",
+    "status",
+    "title",
+    "created_at"
+  ]
+}

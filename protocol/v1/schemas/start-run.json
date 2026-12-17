@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "start-run.json",
+  "title": "Start a run",
+  "description": "POST /workflows/{name}/runs.",
+  "type": "object",
+  "properties": {
+    "input": {},
+    "dedupe_key": {
+      "type": "string"
+    },
+    "actor": {
+      "type": "string"
+    }
+  },
+  "required": []
+}

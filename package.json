@@ -1,6 +1,6 @@
 {
   "name": "byrote",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Code Mode writes code every run. byrote writes it once. Record an AI agent's tool calls, compile them into a typed, tested, durable workflow, and replay it without an LLM.",
   "keywords": [
     "ai-agents",
@@ -16,7 +16,7 @@
     "dbos",
     "sandbox"
   ],
-  "license": "MIT",
+  "license": "Apache-2.0",
   "author": "Lowcodr (https://lowcodr.co)",
   "homepage": "https://github.com/lowcodrAI/byrote#readme",
   "repository": {
@@ -38,13 +38,18 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./platform": {
+      "types": "./dist/platform/sdk.d.ts",
+      "import": "./dist/platform/sdk.js"
+    }
   },
   "files": [
     "bin",
     "dist",
     "examples",
     "LICENSE",
+    "NOTICE",
     "README.md",
     "SECURITY.md",
     "CHANGELOG.md"

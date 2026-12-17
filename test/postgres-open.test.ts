@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import pg from "pg";
 import { afterAll, expect, it } from "vitest";
 import { openDb } from "../src/db/db.js";
-import { ADDED_COLUMNS, IMMUTABILITY, SCHEMA, SCHEMA_VERSION } from "../src/db/schema.js";
+import { ADDED_COLUMNS, IMMUTABILITY, ROW_SECURITY, SCHEMA, SCHEMA_VERSION } from "../src/db/schema.js";
 import { PG, until } from "./helpers.js";
 
 // Each test gets its own Postgres schema, so dropping or locking tables here cannot touch the suites running beside it.
@@ -57,8 +57,8 @@ function startProcess(url: string): Promise<{ code: number | null; stderr: strin
 
 it("the schema cannot change without its version", () => {
   // A database at SCHEMA_VERSION is never migrated again, so a change that keeps the version never reaches it.
-  const shape = createHash("sha256").update(JSON.stringify([SCHEMA, ADDED_COLUMNS, IMMUTABILITY])).digest("hex").slice(0, 16);
-  expect({ version: SCHEMA_VERSION, shape }, "the schema changed: raise SCHEMA_VERSION, then update the shape here").toEqual({ version: 1, shape: "cb825fda771f8f1b" });
+  const shape = createHash("sha256").update(JSON.stringify([SCHEMA, ADDED_COLUMNS, IMMUTABILITY, ROW_SECURITY])).digest("hex").slice(0, 16);
+  expect({ version: SCHEMA_VERSION, shape }, "the schema changed: raise SCHEMA_VERSION, then update the shape here").toEqual({ version: 4, shape: "1fbf1c076b14a260" });
 });
 
 it("a SQLite store records its schema version once", async () => {

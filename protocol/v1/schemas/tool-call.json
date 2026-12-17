@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tool-call.json",
+  "title": "tool.call",
+  "description": "Run one call with the tenant's or the user's credentials. idempotency_key is the same for one tenant, run and step, every time.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "tool.call"
+    },
+    "id": {
+      "type": "string"
+    },
+    "tenant": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "actor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The platform's end user, opaque to byrote. Echoed, never authorized."
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "step": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "tool": {
+      "type": "string"
+    },
+    "args": {},
+    "effect": {
+      "enum": [
+        "read",
+        "write"
+      ]
+    },
+    "idempotency_key": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "id",
+    "tenant",
+    "tool",
+    "args",
+    "effect"
+  ]
+}

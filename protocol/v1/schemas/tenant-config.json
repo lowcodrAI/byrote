@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tenant-config.json",
+  "title": "Tenant config",
+  "description": "PUT /config. Secrets are never returned: an MCP server takes a URL only.",
+  "type": "object",
+  "properties": {
+    "policy": {
+      "type": "object",
+      "properties": {
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "tool": {
+                "type": "string"
+              },
+              "effect": {
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny"
+                ]
+              },
+              "when": {}
+            },
+            "required": [
+              "tool",
+              "effect"
+            ]
+          }
+        },
+        "defaults": {}
+      },
+      "required": []
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "wallMs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "memoryMb": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxToolCalls": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": []
+    },
+    "tools": {
+      "type": "object",
+      "properties": {
+        "callback": {
+          "type": "boolean"
+        },
+        "mcp": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": []
+    },
+    "effects": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": [
+          "read",
+          "write"
+        ]
+      }
+    },
+    "idempotent": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "retention_days": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "triggers": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "trigger.json"
+      }
+    },
+    "llm": {
+      "enum": [
+        "callback",
+        "byrote"
+      ]
+    },
+    "on_failure": {
+      "description": "When a workflow's script fails (OUTPUT_DRIFT, SCRIPT_ERROR, or a TOOL_ERROR that is not auth): fail the run, or let an agent finish it with the version's tools under the same policy. One value for every workflow, or an object of workflow names, '*' for the rest. Default fail.",
+      "oneOf": [
+        {
+          "enum": [
+            "agent",
+            "fail"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "agent",
+              "fail"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "required": []
+}

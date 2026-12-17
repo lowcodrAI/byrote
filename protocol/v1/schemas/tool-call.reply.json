@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tool-call.reply.json",
+  "title": "tool.call reply",
+  "description": "Either the output, or an error that means nothing happened. A write that partly happened is never an error.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "output": {}
+      },
+      "required": [
+        "output"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "error": {
+          "$ref": "tool-error.json"
+        }
+      },
+      "required": [
+        "error"
+      ]
+    }
+  ]
+}

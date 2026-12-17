@@ -1,0 +1,38 @@
+{
+  "date": "2026-12-17",
+  "model": "claude-opus-5-5",
+  "claudeCode": "2.1.337",
+  "runsPerCase": 2,
+  "command": "bench/skills.sh --model claude-opus-5-5",
+  "costUsd": 2.42,
+  "groups": [
+    {
+      "about": "a recurring task to automate",
+      "cases": 3,
+      "runs": 6,
+      "right": 6,
+      "wrong": 0
+    },
+    {
+      "about": "a workflow that broke",
+      "cases": 3,
+      "runs": 6,
+      "right": 6,
+      "wrong": 0
+    },
+    {
+      "about": "byrote behind an agent platform",
+      "cases": 3,
+      "runs": 6,
+      "right": 6,
+      "wrong": 0
+    },
+    {
+      "about": "something else (a cron job, a median)",
+      "cases": 2,
+      "runs": 4,
+      "right": 4,
+      "wrong": 0
+    }
+  ]
+}

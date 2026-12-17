@@ -30,3 +30,5 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   return { content: [{ type: "text", text: JSON.stringify({ n: args.n }) }] };
 });
 await server.connect(new StdioServerTransport());
+// A stalled call keeps a timer alive: without this, a client killed mid-call leaves the server running.
+process.stdin.on("end", () => process.exit(0));

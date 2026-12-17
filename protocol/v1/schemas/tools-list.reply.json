@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools-list.reply.json",
+  "title": "tools.list reply",
+  "description": "The catalog.",
+  "type": "object",
+  "properties": {
+    "tools": {
+      "type": "array",
+      "items": {
+        "$ref": "tool.json"
+      }
+    }
+  },
+  "required": [
+    "tools"
+  ]
+}

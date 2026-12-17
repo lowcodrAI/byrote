@@ -39,7 +39,7 @@ export async function openDb(url: string): Promise<Db> {
  * can deadlock. So a start on a current database only reads, and only a start that finds it behind changes it.
  */
 async function migrate(db: Db): Promise<void> {
-  const { ADDED_COLUMNS, IMMUTABILITY, SCHEMA, SCHEMA_VERSION } = await import("./schema.js");
+  const { ADDED_COLUMNS, IMMUTABILITY, ROW_SECURITY, SCHEMA, SCHEMA_VERSION } = await import("./schema.js");
   if ((await schemaVersion(db, db.dialect)) >= SCHEMA_VERSION) return;
   await db.tx(async (sql) => {
     // Several processes may find it behind at once: one migrates, the others wait here, then find it current.
@@ -50,6 +50,7 @@ async function migrate(db: Db): Promise<void> {
       if (db.dialect === "postgres") await sql.exec(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${type}`);
       else if (!(await sql.query(`SELECT name FROM pragma_table_info('${table}') WHERE name = $1`, [column])).length) await sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
+    if (db.dialect === "postgres") for (const statement of ROW_SECURITY) await sql.exec(statement);
     await sql.exec("INSERT INTO br_schema (id, version) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET version = excluded.version", [SCHEMA_VERSION]);
   });
 }

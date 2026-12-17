@@ -73,17 +73,21 @@ This is a different measurement, because a model still decides to make the call.
 
 <!-- table:agents -->
 
-| Agent | Version | Adapter works | Model | Passed the task | Recording, median | Tokens | Cost |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code | 2.1.337 | yes | claude-opus-5-5 | **3 of 3** | 14.2 s | 10,639 | $0.058 |
-| Codex CLI | 0.154.0 | yes | gpt-5.6-luna, the CLI default | **3 of 3** | 36.0 s | 112,731 | not reported |
-| OpenCode | 2.0.32 | yes | Qwen3.8 27B Q8_0, local | **2 of 3** | 173.5 s | 7,845 | local, no API cost |
-| Codex CLI | 0.154.0 | yes | Qwen3.8 27B Q8_0, local | **0 of 3** | none | not reported | local, no API cost |
-| Pi | 1.8.0 | yes | Qwen4 35B-A3B Q4_K_M, community build, local | **2 of 3** | 49.5 s | 9,399 | local, no API cost |
-| OpenCode | 2.0.32 | yes | Qwen4 35B-A3B Q4_K_M, community build, local | **0 of 3** | 83.4 s | 13,263 | local, no API cost |
-| Codex CLI | 0.154.0 | yes | Qwen4 35B-A3B Q4_K_M, community build, local | **0 of 3** | none | not reported | local, no API cost |
+| Agent | Version | Adapter works | Model | Mode | Passed the task | Recording, median | To a verified module, median | Tokens | Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Pi | 1.8.0 | yes | Qwen4 35B-A3B Mix-33G, community abliterated build, local | recorded | **3 of 3** | 382.0 s | 846.7 s | 11,418 | local, no API cost |
+| Pi | 1.8.0 | yes | Qwen4 35B-A3B Mix-33G, community abliterated build, local | code-first | **3 of 3** | 386.2 s | 386.4 s | 13,517 | local, no API cost |
+| Claude Code | 2.1.337 | yes | claude-opus-5-5 | recorded | **3 of 3** | 14.2 s | 28.9 s | 10,639 | $0.058 |
+| Claude Code | 2.1.337 | yes | claude-opus-5-5 | code-first | **3 of 3** | 28.6 s | 29.4 s | 17,851 | $0.147 |
+| Codex CLI | 0.154.0 | yes | gpt-5.6-luna, the CLI default | recorded | **3 of 3** | 36.0 s | 83.0 s | 112,731 | not reported |
+| Codex CLI | 0.154.0 | yes | Qwen3.8 27B Q8_0, local | recorded | **0 of 3** | none | none | not reported | local, no API cost |
+| OpenCode | 2.0.32 | yes | Qwen3.8 27B Q8_0, local | recorded | **2 of 3** | 173.5 s | 529.5 s | 7,845 | local, no API cost |
+| Codex CLI | 0.154.0 | yes | Qwen4 35B-A3B Q4_K_M, community abliterated build, local | recorded | **0 of 3** | none | none | not reported | local, no API cost |
+| OpenCode | 2.0.32 | yes | Qwen4 35B-A3B Q4_K_M, community abliterated build, local | recorded | **0 of 3** | 83.4 s | none | 13,263 | local, no API cost |
+| Pi | 1.8.0 | yes | Qwen4 35B-A3B Q4_K_M, community abliterated build, local | recorded | **2 of 3** | 49.5 s | 219.8 s | 9,399 | local, no API cost |
+| Pi | 1.8.0 | yes | Qwen4 35B-A3B Q4_K_M, community abliterated build, local | code-first | **3 of 3** | 249.9 s | 250.2 s | 25,303 | local, no API cost |
 
-<sub>Measured 2026-12-16 on the payouts task, three attempts per row, none repeated. An attempt passes only if the agent's own result, the compile, the verification and a cold run were all correct. "Adapter works" means at least one attempt with that agent, with any model, passed: a model that gets the task wrong does not make the agent unsupported. Every attempt is listed in [bench/agents.json](https://github.com/lowcodrAI/byrote/blob/main/bench/agents.json).</sub>
+<sub>Measured 2026-12-16 and 2026-12-17 on the payouts task, three attempts per row, none repeated. An attempt passes only if the agent's own result, the compile, the verification and a cold run were all correct. "Recorded": an agent does the task, then a model compiles it. "Code-first": the model writes the module and its run is the recording. "To a verified module" counts the recording and the compile, for the attempts that got there; model load is left out. Code-first tokens include writing the module; recorded tokens are the recording's only. "Adapter works" means at least one attempt with that agent, with any model, passed: a model that gets the task wrong does not make the agent unsupported. Local models ran on NVIDIA GB10 Grace Blackwell, 128 GB unified memory (a DGX Spark-class machine), and their times depend on it. Claude Code's rows run on Anthropic's API, and Codex's default model on OpenAI's, where the hardware does not apply. Every attempt is listed in [bench/agents.json](https://github.com/lowcodrAI/byrote/blob/main/bench/agents.json).</sub>
 
 <!-- /table -->
 

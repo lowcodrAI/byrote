@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools-list.json",
+  "title": "tools.list",
+  "description": "byrote asks which tools a tenant, or one of its users, has.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "tools.list"
+    },
+    "id": {
+      "type": "string"
+    },
+    "tenant": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "actor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The platform's end user, opaque to byrote. Echoed, never authorized."
+    }
+  },
+  "required": [
+    "type",
+    "id",
+    "tenant"
+  ]
+}

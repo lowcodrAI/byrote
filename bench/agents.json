@@ -160,7 +160,8 @@
         "problem": null
       }
     ],
-    "modelLabel": "Qwen4 35B-A3B Q4_K_M, community build, local"
+    "modelLabel": "Qwen4 35B-A3B Q4_K_M, community abliterated build, local",
+    "hardware": "NVIDIA GB10 Grace Blackwell, 128 GB unified memory (a DGX Spark-class machine)"
   },
   {
     "agent": "opencode",
@@ -211,10 +212,11 @@
         "verified": false,
         "replayed": false,
         "replayMs": null,
-        "problem": "the recording is wrong: [[\"sheets.get_rows\",{\"spreadsheet\":\"Finance\",\"tab\":\"Payouts\"}],[\"payments.list_payouts\",{\"created_gte\":1797379200,\"created_lt\":1797465600}],[\"sheets.append_rows\",{\"spreadsheet\":\"Finance\",\"tab\":\"Payouts\",\"rows\":[[\"2026-12-15\",\"po_61jpemwyg9tp89\",\"Cordier Frères\",762.73,\"paid\",\"\"],[\"2026-12-15\",\"po_r8h2z85nkym9w3\",\"Studio Halle\",389.46,\"paid\",\"\"],[\"2026-12-15\",\"po_4yjvgdzw5iidii\",\"Papeterie Lune\",65"
+        "problem": "the recording is wrong: [[\"sheets.get_rows\",{\"spreadsheet\":\"Finance\",\"tab\":\"Payouts\"}],[\"payments.list_payouts\",{\"created_gte\":1797379200,\"created_lt\":1797465600}],[\"sheets.append_rows\",{\"spreadsheet\":\"Finance\",\"tab\":\"Payouts\",\"rows\":[[\"2026-12-15\",\"po_61jpemwyg9tp89\",\"Cordier Fr\u00e8res\",762.73,\"paid\",\"\"],[\"2026-12-15\",\"po_r8h2z85nkym9w3\",\"Studio Halle\",389.46,\"paid\",\"\"],[\"2026-12-15\",\"po_4yjvgdzw5iidii\",\"Papeterie Lune\",65"
       }
     ],
-    "modelLabel": "Qwen4 35B-A3B Q4_K_M, community build, local"
+    "modelLabel": "Qwen4 35B-A3B Q4_K_M, community abliterated build, local",
+    "hardware": "NVIDIA GB10 Grace Blackwell, 128 GB unified memory (a DGX Spark-class machine)"
   },
   {
     "agent": "codex",
@@ -268,7 +270,8 @@
         "problem": "Codex used tools of its own (codex), which byrote cannot record"
       }
     ],
-    "modelLabel": "Qwen4 35B-A3B Q4_K_M, community build, local"
+    "modelLabel": "Qwen4 35B-A3B Q4_K_M, community abliterated build, local",
+    "hardware": "NVIDIA GB10 Grace Blackwell, 128 GB unified memory (a DGX Spark-class machine)"
   },
   {
     "agent": "opencode",
@@ -322,7 +325,8 @@
         "problem": "the agent finished without one successful tool call, so there is nothing to compile. It said: I'll start by exploring the workspace to understand what's available.\n\n<tool_call>\n<function=bash>\n<parameter=command>\nls -la <tmp> && echo \"---\" && ls -la <tmp> 2>/dev/null\n</parameter>\n<parameter=description>\nList workspace and opencode directories\n</parameter>\n</function>\n</tool_call>"
       }
     ],
-    "modelLabel": "Qwen3.8 27B Q8_0, local"
+    "modelLabel": "Qwen3.8 27B Q8_0, local",
+    "hardware": "NVIDIA GB10 Grace Blackwell, 128 GB unified memory (a DGX Spark-class machine)"
   },
   {
     "agent": "codex",
@@ -376,6 +380,259 @@
         "problem": "Codex used tools of its own (codex, byrote), which byrote cannot record"
       }
     ],
-    "modelLabel": "Qwen3.8 27B Q8_0, local"
+    "modelLabel": "Qwen3.8 27B Q8_0, local",
+    "hardware": "NVIDIA GB10 Grace Blackwell, 128 GB unified memory (a DGX Spark-class machine)"
+  },
+  {
+    "agent": "claude",
+    "mode": "code-first",
+    "version": "2.1.337 (Claude Code)",
+    "model": "claude-opus-5-5",
+    "local": false,
+    "date": "2026-12-17",
+    "task": "payouts-to-sheet",
+    "command": "node bench/agent.mjs --agent claude --model claude-opus-5-5 --runs 3 --code",
+    "modelLoadMs": null,
+    "passed": 3,
+    "attempted": 3,
+    "attempts": [
+      {
+        "recorded": true,
+        "calls": 3,
+        "ms": 27131,
+        "tokens": 17932,
+        "costUsd": 0.1481912,
+        "modules": 3,
+        "compileTries": 1,
+        "compileMs": 266,
+        "verified": true,
+        "replayed": true,
+        "replayMs": 81,
+        "problem": null
+      },
+      {
+        "recorded": true,
+        "calls": 3,
+        "ms": 28937,
+        "tokens": 17843,
+        "costUsd": 0.1467712,
+        "modules": 3,
+        "compileTries": 1,
+        "compileMs": 508,
+        "verified": true,
+        "replayed": true,
+        "replayMs": 208,
+        "problem": null
+      },
+      {
+        "recorded": true,
+        "calls": 3,
+        "ms": 28557,
+        "tokens": 17851,
+        "costUsd": 0.1467392,
+        "modules": 3,
+        "compileTries": 1,
+        "compileMs": 818,
+        "verified": true,
+        "replayed": true,
+        "replayMs": 234,
+        "problem": null
+      }
+    ],
+    "study": "code-first",
+    "modelLabel": "claude-opus-5-5"
+  },
+  {
+    "agent": "pi",
+    "mode": "code-first",
+    "version": "1.8.0",
+    "model": "magnitude/local:model-q4_k_m:c6b131bbea5a",
+    "local": true,
+    "date": "2026-12-17",
+    "task": "payouts-to-sheet",
+    "command": "node bench/agent.mjs --agent pi --model magnitude/local:model-q4_k_m:c6b131bbea5a --endpoint <your endpoint> --runs 3 --code",
+    "modelLoadMs": 472,
+    "passed": 3,
+    "attempted": 3,
+    "attempts": [
+      {
+        "recorded": true,
+        "calls": 3,
+        "ms": 159922,
+        "tokens": 19242,
+        "costUsd": null,
+        "modules": 4,
+        "compileTries": 1,
+        "compileMs": 268,
+        "verified": true,
+        "replayed": true,
+        "replayMs": 69,
+        "problem": null,
+        "fixed": [
+          "module 2: workflow.ts:48 TS7022: 'page' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer."
+        ]
+      },
+      {
+        "recorded": true,
+        "calls": 3,
+        "ms": 282522,
+        "tokens": 30610,
+        "costUsd": null,
+        "modules": 5,
+        "compileTries": 1,
+        "compileMs": 259,
+        "verified": true,
+        "replayed": true,
+        "replayMs": 76,
+        "problem": null,
+        "fixed": [
+          "module 2: workflow.ts:172 TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules."
+        ]
+      },
+      {
+        "recorded": true,
+        "calls": 3,
+        "ms": 249864,
+        "tokens": 25303,
+        "costUsd": null,
+        "modules": 4,
+        "compileTries": 1,
+        "compileMs": 294,
+        "verified": true,
+        "replayed": true,
+        "replayMs": 73,
+        "problem": null,
+        "fixed": [
+          "module 1: workflow.ts:43 TS2304: Cannot find name 'tools'.",
+          "module 2: SCRIPT_ERROR: Tab Payouts has columns the job cannot fill: seller"
+        ]
+      }
+    ],
+    "modelLabel": "Qwen4 35B-A3B Q4_K_M, community abliterated build, local",
+    "study": "code-first",
+    "hardware": "NVIDIA GB10 Grace Blackwell, 128 GB unified memory (a DGX Spark-class machine)"
+  },
+  {
+    "agent": "pi",
+    "mode": "record-then-compile",
+    "version": "1.8.0",
+    "model": "magnitude/hf:orcarouter/Qwen4-35B-A3B-abliterated-GGUF/Qwen4-35B-A3B-abliterated-Mix-33G.gguf",
+    "local": true,
+    "date": "2026-12-17",
+    "task": "payouts-to-sheet",
+    "command": "node bench/agent.mjs --agent pi --model magnitude/hf:orcarouter/Qwen4-35B-A3B-abliterated-GGUF/Qwen4-35B-A3B-abliterated-Mix-33G.gguf --endpoint <your endpoint> --runs 3",
+    "modelLoadMs": 77111,
+    "passed": 3,
+    "attempted": 3,
+    "attempts": [
+      {
+        "recorded": true,
+        "calls": 3,
+        "ms": 372237,
+        "tokens": 9702,
+        "costUsd": null,
+        "compileTries": 3,
+        "compileMs": 490136,
+        "verified": true,
+        "replayed": true,
+        "replayMs": 45,
+        "problem": null
+      },
+      {
+        "recorded": true,
+        "calls": 3,
+        "ms": 381990,
+        "tokens": 11418,
+        "costUsd": null,
+        "compileTries": 2,
+        "compileMs": 307374,
+        "verified": true,
+        "replayed": true,
+        "replayMs": 46,
+        "problem": null
+      },
+      {
+        "recorded": true,
+        "calls": 4,
+        "ms": 487402,
+        "tokens": 13808,
+        "costUsd": null,
+        "compileTries": 2,
+        "compileMs": 359294,
+        "verified": true,
+        "replayed": true,
+        "replayMs": 50,
+        "problem": null
+      }
+    ],
+    "modelLabel": "Qwen4 35B-A3B Mix-33G, community abliterated build, local",
+    "study": "code-first",
+    "featured": true,
+    "hardware": "NVIDIA GB10 Grace Blackwell, 128 GB unified memory (a DGX Spark-class machine)"
+  },
+  {
+    "agent": "pi",
+    "mode": "code-first",
+    "version": "1.8.0",
+    "model": "magnitude/hf:orcarouter/Qwen4-35B-A3B-abliterated-GGUF/Qwen4-35B-A3B-abliterated-Mix-33G.gguf",
+    "local": true,
+    "date": "2026-12-17",
+    "task": "payouts-to-sheet",
+    "command": "node bench/agent.mjs --agent pi --model magnitude/hf:orcarouter/Qwen4-35B-A3B-abliterated-GGUF/Qwen4-35B-A3B-abliterated-Mix-33G.gguf --endpoint <your endpoint> --runs 3 --code",
+    "modelLoadMs": 112413,
+    "passed": 3,
+    "attempted": 3,
+    "attempts": [
+      {
+        "recorded": true,
+        "calls": 3,
+        "ms": 801102,
+        "tokens": 35855,
+        "costUsd": null,
+        "modules": 5,
+        "compileTries": 1,
+        "compileMs": 204,
+        "verified": true,
+        "replayed": true,
+        "replayMs": 48,
+        "problem": null,
+        "fixed": [
+          "module 1: SCRIPT_ERROR: No payout value maps to tab column 3 (\"seller\").",
+          "module 3: SCRIPT_ERROR: Unknown column(s) in Payouts: seller"
+        ]
+      },
+      {
+        "recorded": true,
+        "calls": 3,
+        "ms": 386199,
+        "tokens": 13517,
+        "costUsd": null,
+        "modules": 3,
+        "compileTries": 1,
+        "compileMs": 186,
+        "verified": true,
+        "replayed": true,
+        "replayMs": 56,
+        "problem": null
+      },
+      {
+        "recorded": true,
+        "calls": 3,
+        "ms": 160200,
+        "tokens": 13162,
+        "costUsd": null,
+        "modules": 3,
+        "compileTries": 1,
+        "compileMs": 177,
+        "verified": true,
+        "replayed": true,
+        "replayMs": 62,
+        "problem": null
+      }
+    ],
+    "modelLabel": "Qwen4 35B-A3B Mix-33G, community abliterated build, local",
+    "study": "code-first",
+    "featured": true,
+    "hardware": "NVIDIA GB10 Grace Blackwell, 128 GB unified memory (a DGX Spark-class machine)"
   }
 ]

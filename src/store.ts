@@ -1,9 +1,21 @@
 import { newId, sha256, canonical } from "./canonical.js";
 import { openDb, type Db, type Row, type Sql, type SqlValue } from "./db/db.js";
 import { ByroteError, type SerializedError } from "./errors.js";
+import type { CodeFirstDraft, SendEntry } from "./record/code-first.js";
 import type {
-  Approval, ApprovalKind, Envelope, Investigation, Json, Run, RunStatus, Step, Trace, VerificationReport, WorkflowVersion,
+  AgentCall, Approval, ApprovalKind, Envelope, Investigation, Json, Run, RunFallback, RunStatus, Step, Trace, VerificationReport, WorkflowVersion,
 } from "./types.js";
+
+/** A code-first draft as it is kept: the draft, what happened to it, the journal of its send, and who is sending it until when. */
+export interface DraftRow {
+  kind: "code-first";
+  draft: CodeFirstDraft;
+  outcome: Json;
+  journal: SendEntry[];
+  lease: { holder: string; until: number } | null;
+}
+
+const draftRow = (body: Partial<DraftRow>): DraftRow => ({ kind: "code-first", draft: body.draft!, outcome: body.outcome ?? null, journal: body.journal ?? [], lease: body.lease ?? null });
 
 const enc = (value: unknown): string => JSON.stringify(value ?? null);
 const dec = <T>(value: SqlValue | undefined): T => (value == null ? null : JSON.parse(String(value))) as T;
@@ -17,7 +29,8 @@ export const bundleHash = (source: string, js: string, envelope: Envelope): stri
  * filters on it, so there is no method that can read across tenants.
  */
 export class Store {
-  constructor(readonly db: Db, readonly tenant: string) {}
+  /** `emits`: a platform's store, which writes events to its outbox in the same transaction as the change. */
+  constructor(readonly db: Db, readonly tenant: string, readonly emits = false) {}
 
   static async open(url: string, tenant: string): Promise<Store> {
     return new Store(await openDb(url), tenant);
@@ -35,6 +48,43 @@ export class Store {
     ]);
   }
 
+  /** Several at once keep their order. One already there keeps its place. */
+  async addRecordings(workflow: string, traceIds: string[]): Promise<void> {
+    const now = Date.now();
+    await this.db.tx(async (sql) => {
+      for (const [i, traceId] of traceIds.entries()) {
+        await sql.exec(`INSERT INTO br_workflow_traces (tenant_id, workflow, trace_id, added_at) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, [
+          this.tenant, workflow, traceId, now + i,
+        ]);
+      }
+    });
+  }
+
+  /** The recording stays, and so do the versions verified against it. Only later compiles leave it out. */
+  async dropRecording(workflow: string, traceId: string): Promise<boolean> {
+    return (await this.db.exec(`DELETE FROM br_workflow_traces WHERE tenant_id = $1 AND workflow = $2 AND trace_id = $3`, [this.tenant, workflow, traceId])) === 1;
+  }
+
+  /**
+   * A workflow's recordings, in the order they joined it. A recording joins when a version compiled from it
+   * passes verification, so a bad recording never weighs on the next compile.
+   */
+  async recordings(workflow: string): Promise<Trace[]> {
+    const rows = await this.db.query(
+      `SELECT t.body FROM br_workflow_traces r JOIN br_traces t ON t.tenant_id = r.tenant_id AND t.id = r.trace_id
+       WHERE r.tenant_id = $1 AND r.workflow = $2 ORDER BY r.added_at, t.created_at, t.id`,
+      [this.tenant, workflow],
+    );
+    if (rows.length) return rows.map((row) => dec<Trace>(row.body));
+    // Nothing joined yet: the active version's recordings, or else the first recording of the latest version.
+    const active = await this.activeVersion(workflow);
+    const latest = active ?? (await this.latestVersion(workflow));
+    if (latest === null) return [];
+    const version = await this.getVersion(workflow, latest);
+    const ids = active !== null ? version.traceIds : version.traceIds.slice(0, 1);
+    return (await Promise.all(ids.map((id) => this.getTrace(id)))).filter((trace): trace is Trace => trace !== null);
+  }
+
   /** By id, or the latest trace recorded under a name. */
   async getTrace(ref: string): Promise<Trace | null> {
     const [row] = await this.db.query(
@@ -46,7 +96,8 @@ export class Store {
 
   // ── workflows & versions ──────────────────────────────────────────────────
 
-  async createVersion(input: Omit<WorkflowVersion, "version" | "hash" | "createdAt">): Promise<WorkflowVersion> {
+  async createVersion(given: Omit<WorkflowVersion, "version" | "hash" | "createdAt" | "traceIds"> & { traceIds?: string[] }): Promise<WorkflowVersion> {
+    const input = { ...given, traceIds: given.traceIds ?? (given.traceId ? [given.traceId] : []) };
     const hash = bundleHash(input.source, input.js, input.envelope);
     const createdAt = Date.now();
     const version = await this.db.tx(async (sql) => {
@@ -62,9 +113,9 @@ export class Store {
       );
       const next = Number(row!.next);
       await sql.exec(
-        `INSERT INTO br_versions (tenant_id, workflow, version, hash, source, js, envelope, trace_id, parent_version, generated_by, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [this.tenant, input.workflow, next, hash, input.source, input.js, enc(input.envelope), input.traceId, input.parentVersion, input.generatedBy, createdAt],
+        `INSERT INTO br_versions (tenant_id, workflow, version, hash, source, js, envelope, trace_id, trace_ids, parent_version, generated_by, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [this.tenant, input.workflow, next, hash, input.source, input.js, enc(input.envelope), input.traceId, enc(input.traceIds), input.parentVersion, input.generatedBy, createdAt],
       );
       return next;
     });
@@ -85,6 +136,7 @@ export class Store {
       js: String(row.js),
       envelope: dec<Envelope>(row.envelope),
       traceId: row.trace_id as string | null,
+      traceIds: dec<string[] | null>(row.trace_ids ?? null) ?? (row.trace_id ? [String(row.trace_id)] : []),
       parentVersion: row.parent_version as number | null,
       generatedBy: String(row.generated_by),
       createdAt: Number(row.created_at),
@@ -179,6 +231,13 @@ export class Store {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending', $11)`,
       [this.tenant, id, input.kind, input.workflow, input.version, input.runId ?? null, input.seq ?? null, input.sig, input.title, enc(input.details), Date.now()],
     );
+    if (this.emits) {
+      const [run] = input.runId ? await sql.query(`SELECT actor FROM br_runs WHERE tenant_id = $1 AND id = $2`, [this.tenant, input.runId]) : [];
+      await this.emit(sql, "approval.requested", {
+        approval_id: id, kind: input.kind === "version" ? "version" : "step", reason: input.kind, workflow: input.workflow, version: input.version,
+        run_id: input.runId ?? null, title: input.title, actor: run?.actor == null ? null : String(run.actor),
+      });
+    }
     return id;
   }
 
@@ -208,13 +267,13 @@ export class Store {
   // ── runs ──────────────────────────────────────────────────────────────────
 
   /** Pins the run to a version for life. A repeated dedupe key returns the original run. */
-  async createRun(input: { workflow: string; version: number; trigger: string; input: Json; dedupeKey?: string; now?: number }): Promise<{ run: Run; created: boolean }> {
+  async createRun(input: { workflow: string; version: number; trigger: string; input: Json; dedupeKey?: string; now?: number; actor?: string | null }): Promise<{ run: Run; created: boolean }> {
     const id = newId("run");
     const createdAt = Date.now();
     const inserted = await this.db.exec(
-      `INSERT INTO br_runs (tenant_id, id, workflow, version, status, trigger_kind, dedupe_key, input, script_now, created_at)
-       VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING`,
-      [this.tenant, id, input.workflow, input.version, input.trigger, input.dedupeKey ?? null, enc(input.input), input.now ?? createdAt, createdAt],
+      `INSERT INTO br_runs (tenant_id, id, workflow, version, status, trigger_kind, dedupe_key, input, script_now, created_at, actor)
+       VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING`,
+      [this.tenant, id, input.workflow, input.version, input.trigger, input.dedupeKey ?? null, enc(input.input), input.now ?? createdAt, createdAt, input.actor ?? null],
     );
     if (inserted === 1) return { run: (await this.getRun(id))!, created: true };
     const [row] = await this.db.query(`SELECT * FROM br_runs WHERE tenant_id = $1 AND workflow = $2 AND dedupe_key = $3`, [
@@ -260,14 +319,40 @@ export class Store {
   }
 
   async settleRun(
-    runId: string, owner: string, result: { status: RunStatus; output?: Json; error?: SerializedError; activeMs: number },
+    runId: string, owner: string, result: { status: RunStatus; output?: Json; error?: SerializedError; activeMs: number; fallback?: RunFallback },
   ): Promise<boolean> {
     const ended = result.status === "completed" || result.status === "failed" ? Date.now() : null;
-    return (await this.db.exec(
-      `UPDATE br_runs SET status = $4, output = $5, error = $6, ended_at = $7, active_ms = active_ms + $8, lease_owner = NULL, lease_until = NULL
+    const settle = async (sql: Sql) => (await sql.exec(
+      `UPDATE br_runs SET status = $4, output = $5, error = $6, ended_at = $7, active_ms = active_ms + $8, lease_owner = NULL, lease_until = NULL,
+         fallback = $9
        WHERE tenant_id = $1 AND id = $2 AND lease_owner = $3`,
-      [this.tenant, runId, owner, result.status, result.output === undefined ? null : enc(result.output), result.error ? enc(result.error) : null, ended, Math.round(result.activeMs)],
+      [this.tenant, runId, owner, result.status, result.output === undefined ? null : enc(result.output), result.error ? enc(result.error) : null, ended, Math.round(result.activeMs),
+        result.fallback ? enc(result.fallback as unknown as Json) : null],
     )) === 1;
+    if (!this.emits || ended === null) return settle(this.db);
+    return this.db.tx(async (sql) => {
+      if (!(await settle(sql))) return false;
+      const [row] = await sql.query(`SELECT workflow, version, actor FROM br_runs WHERE tenant_id = $1 AND id = $2`, [this.tenant, runId]);
+      await this.emit(sql, result.status === "completed" ? "run.completed" : "run.failed", {
+        run_id: runId, workflow: String(row!.workflow), version: Number(row!.version), actor: row!.actor == null ? null : String(row!.actor),
+        ...(result.status === "completed" ? { output: result.output ?? null, completed_by: result.fallback ? "agent" : "script" } : { error: (result.error ?? null) as Json }),
+        ...(result.fallback ? { fallback: { failure: result.fallback.failure as unknown as Json, step: result.fallback.seq, cost_usd: result.fallback.costUsd } } : {}),
+      });
+      return true;
+    });
+  }
+
+  /** A run that failed for TOOL_AUTH goes back to pending, without the failed call, which had no effect. */
+  async reopenAfterAuth(runId: string): Promise<boolean> {
+    return this.db.tx(async (sql) => {
+      const [row] = await sql.query(`SELECT status, error FROM br_runs WHERE tenant_id = $1 AND id = $2`, [this.tenant, runId]);
+      if (!row) throw new ByroteError("NOT_FOUND", `run ${runId} does not exist`);
+      if (row.status !== "failed") return false;
+      if (dec<SerializedError>(row.error)?.code !== "TOOL_AUTH") throw new ByroteError("STATE", `run ${runId} failed for another reason than a lost connection: it cannot be resumed`);
+      await sql.exec(`DELETE FROM br_steps WHERE tenant_id = $1 AND run_id = $2 AND status = 'error'`, [this.tenant, runId]);
+      await sql.exec(`UPDATE br_runs SET status = 'pending', error = NULL, ended_at = NULL WHERE tenant_id = $1 AND id = $2`, [this.tenant, runId]);
+      return true;
+    });
   }
 
   /** What a person waited for: set by a command that launched, ran and waited for this run in one process. */
@@ -334,6 +419,29 @@ export class Store {
     if (changed !== 1) throw new ByroteError("STATE", `step ${runId}#${seq} is no longer ${from}: another executor holds this run`);
   }
 
+  async agentCalls(runId: string, seq: number): Promise<AgentCall[]> {
+    return (await this.db.query(`SELECT * FROM br_agent_calls WHERE tenant_id = $1 AND run_id = $2 AND seq = $3 ORDER BY n`, [this.tenant, runId, seq])).map(toAgentCall);
+  }
+
+  /** The intent of one agent call, on disk before the call leaves. Inserting is the fence, as for steps. */
+  async openAgentCall(call: Pick<AgentCall, "runId" | "seq" | "n" | "tool" | "sig" | "effect" | "input"> & { status?: "intent" | "error"; error?: SerializedError }): Promise<void> {
+    const now = Date.now();
+    await this.db.exec(
+      `INSERT INTO br_agent_calls (tenant_id, run_id, seq, n, tool, sig, effect, status, input, error, started_at, ended_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [this.tenant, call.runId, call.seq, call.n, call.tool, call.sig, call.effect, call.status ?? "intent", enc(call.input), call.error ? enc(call.error) : null,
+        now, call.status === "error" ? now : null],
+    );
+  }
+
+  async settleAgentCall(runId: string, seq: number, n: number, to: { status: "done"; output: Json } | { status: "error"; error: SerializedError }): Promise<void> {
+    const changed = await this.db.exec(
+      `UPDATE br_agent_calls SET status = $5, output = $6, error = $7, ended_at = $8 WHERE tenant_id = $1 AND run_id = $2 AND seq = $3 AND n = $4 AND status = 'intent'`,
+      [this.tenant, runId, seq, n, to.status, to.status === "done" ? enc(to.output) : null, to.status === "error" ? enc(to.error) : null, Date.now()],
+    );
+    if (changed !== 1) throw new ByroteError("STATE", `agent call ${runId}#${seq}.${n} is no longer pending: another executor holds this run`);
+  }
+
   // ── investigations ────────────────────────────────────────────────────────
 
   /** One open investigation per workflow + step + error class, however many runs hit it. */
@@ -352,7 +460,11 @@ export class Store {
         `SELECT * FROM br_investigations WHERE tenant_id = $1 AND workflow = $2 AND step = $3 AND error_code = $4 AND status IN ('open', 'proposed')`,
         [this.tenant, run.workflow, step, error.code],
       );
-      return toInvestigation(row!);
+      const investigation = toInvestigation(row!);
+      if (this.emits && investigation.count === 1) {
+        await this.emit(sql, "investigation.opened", { investigation_id: investigation.id, workflow: run.workflow, step, error_code: error.code, run_id: run.id, actor: run.actor });
+      }
+      return investigation;
     });
   }
 
@@ -404,14 +516,193 @@ export class Store {
     return this.db.tx(async (sql) => {
       const args = [this.tenant, cutoff];
       const steps = await sql.exec(`DELETE FROM br_steps WHERE tenant_id = $1 AND run_id IN (${old})`, args);
+      await sql.exec(`DELETE FROM br_agent_calls WHERE tenant_id = $1 AND run_id IN (${old})`, args);
       await sql.exec(`DELETE FROM br_approvals WHERE tenant_id = $1 AND run_id IN (${old})`, args);
       const runs = await sql.exec(`DELETE FROM br_runs WHERE tenant_id = $1 AND status IN ('completed', 'failed') AND ended_at < $2`, args);
       const traces = await sql.exec(
         `DELETE FROM br_traces WHERE tenant_id = $1 AND created_at < $2
-           AND id NOT IN (SELECT trace_id FROM br_versions WHERE tenant_id = $1 AND trace_id IS NOT NULL)`, args);
+           AND id NOT IN (SELECT trace_id FROM br_versions WHERE tenant_id = $1 AND trace_id IS NOT NULL)
+           AND id NOT IN (SELECT trace_id FROM br_workflow_traces WHERE tenant_id = $1)
+           AND NOT EXISTS (SELECT 1 FROM br_versions v WHERE v.tenant_id = $1 AND v.trace_ids LIKE '%"' || br_traces.id || '"%')`, args);
       await sql.exec(`DELETE FROM br_trigger_seen WHERE tenant_id = $1 AND seen_at < $2`, args);
       return { runs, steps, traces };
     });
+  }
+
+  /**
+   * Erasure, for a platform's tenant who leaves: every row of this tenant, in every table, versions included.
+   * Versions refuse deletes except inside this transaction, and only for this tenant.
+   */
+  async erase(): Promise<Record<string, number>> {
+    const { SCHEMA } = await import("./db/schema.js");
+    const tables = SCHEMA.flatMap((statement) => /^CREATE TABLE IF NOT EXISTS (br_\w+)/.exec(statement)?.[1] ?? []).filter((table) => table !== "br_schema" && table !== "br_erasing");
+    return this.db.tx(async (sql) => {
+      if (this.db.dialect === "postgres") await sql.query(`SELECT set_config('byrote.erase_tenant', $1, true)`, [this.tenant]);
+      else await sql.exec(`INSERT INTO br_erasing (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, [this.tenant]);
+      const removed: Record<string, number> = {};
+      for (const table of tables) removed[table] = await sql.exec(`DELETE FROM ${table} WHERE tenant_id = $1`, [this.tenant]);
+      if (this.db.dialect === "sqlite") await sql.exec(`DELETE FROM br_erasing WHERE tenant_id = $1`, [this.tenant]);
+      return removed;
+    });
+  }
+
+  // ── platform: tenant settings, recordings, jobs, events ───────────────────
+
+  async getSettings<T = Json>(): Promise<T | null> {
+    const [row] = await this.db.query(`SELECT config FROM br_tenants WHERE tenant_id = $1`, [this.tenant]);
+    return row ? dec<T>(row.config) : null;
+  }
+
+  async putSettings(config: Json): Promise<void> {
+    const now = Date.now();
+    await this.db.exec(
+      `INSERT INTO br_tenants (tenant_id, config, created_at, updated_at) VALUES ($1, $2, $3, $3)
+       ON CONFLICT (tenant_id) DO UPDATE SET config = excluded.config, updated_at = excluded.updated_at`,
+      [this.tenant, enc(config), now],
+    );
+  }
+
+  async openRecording(draft: Trace): Promise<void> {
+    await this.db.exec(`INSERT INTO br_recordings (tenant_id, id, name, status, body, created_at) VALUES ($1, $2, $3, 'open', $4, $5)`, [
+      this.tenant, draft.id, draft.name, enc(draft), draft.startedAt,
+    ]);
+  }
+
+  async getRecording(id: string): Promise<{ status: string; draft: Trace } | null> {
+    const [row] = await this.db.query(`SELECT status, body FROM br_recordings WHERE tenant_id = $1 AND id = $2`, [this.tenant, id]);
+    return row ? { status: String(row.status), draft: dec<Trace>(row.body) } : null;
+  }
+
+  /** Changes an open recording under a row lock, so calls posted at once all land. */
+  async updateRecording(id: string, change: (draft: Trace) => { status: "open" | "stopped" | "refused"; draft: Trace }): Promise<{ status: string; draft: Trace } | null> {
+    return this.db.tx(async (sql) => {
+      await sql.exec(`UPDATE br_recordings SET status = status WHERE tenant_id = $1 AND id = $2`, [this.tenant, id]);
+      const [row] = await sql.query(`SELECT status, body FROM br_recordings WHERE tenant_id = $1 AND id = $2`, [this.tenant, id]);
+      if (!row) return null;
+      if (row.status !== "open") return { status: String(row.status), draft: dec<Trace>(row.body) };
+      const next = change(dec<Trace>(row.body));
+      await sql.exec(`UPDATE br_recordings SET status = $3, body = $4 WHERE tenant_id = $1 AND id = $2`, [this.tenant, id, next.status, enc(next.draft)]);
+      return next;
+    });
+  }
+
+  // A code-first draft waits in the same table as a platform's open recordings, under statuses of its own
+  // (held, sending, sent, failed, refused), so the recording routes never take one for theirs.
+  async holdDraft(id: string, draft: CodeFirstDraft): Promise<void> {
+    const body: DraftRow = { kind: "code-first", draft, outcome: null, journal: [], lease: null };
+    await this.db.exec(`INSERT INTO br_recordings (tenant_id, id, name, status, body, created_at) VALUES ($1, $2, $3, 'held', $4, $5)`, [
+      this.tenant, id, draft.name, enc(body), Date.now(),
+    ]);
+  }
+
+  async getDraft(id: string): Promise<({ status: string } & DraftRow) | null> {
+    const [row] = await this.db.query(`SELECT status, body FROM br_recordings WHERE tenant_id = $1 AND id = $2`, [this.tenant, id]);
+    const body = row ? dec<Partial<DraftRow>>(row.body) : null;
+    return body?.kind === "code-first" ? { status: String(row!.status), ...draftRow(body) } : null;
+  }
+
+  /**
+   * Changes a draft under a row lock, only from status `from` and, while it is sending, only for the sender
+   * that holds its lease. False when the draft was not there in that state: two callers cannot both act on it.
+   */
+  async changeDraft(id: string, from: string, change: (row: DraftRow) => { status: string; row: DraftRow } | null, holder?: string): Promise<boolean> {
+    return this.db.tx(async (sql) => {
+      await sql.exec(`UPDATE br_recordings SET status = status WHERE tenant_id = $1 AND id = $2`, [this.tenant, id]);
+      const [row] = await sql.query(`SELECT status, body FROM br_recordings WHERE tenant_id = $1 AND id = $2`, [this.tenant, id]);
+      if (!row || row.status !== from) return false;
+      const body = dec<Partial<DraftRow>>(row.body);
+      if (body.kind !== "code-first") return false;
+      const current = draftRow(body);
+      if (holder !== undefined && current.lease?.holder !== holder) return false;
+      const next = change(current);
+      if (!next) return false;
+      await sql.exec(`UPDATE br_recordings SET status = $3, body = $4 WHERE tenant_id = $1 AND id = $2`, [this.tenant, id, next.status, enc(next.row)]);
+      return true;
+    });
+  }
+
+  /** A draft still sending after its sender's lease ran out has no live sender: it becomes failed, never sent again. */
+  async expireSending(now: number, outcome: (row: DraftRow) => Json): Promise<string[]> {
+    const rows = await this.db.query(`SELECT id, body FROM br_recordings WHERE tenant_id = $1 AND status = 'sending'`, [this.tenant]);
+    const expired: string[] = [];
+    for (const row of rows) {
+      const body = draftRow(dec<Partial<DraftRow>>(row.body));
+      if (body.kind !== "code-first" || !body.lease || body.lease.until >= now) continue;
+      const holder = body.lease.holder;
+      const failed = await this.changeDraft(String(row.id), "sending", (current) => (current.lease && current.lease.until < now
+        ? { status: "failed", row: { ...current, outcome: outcome(current), lease: null } }
+        : null), holder);
+      if (failed) expired.push(String(row.id));
+    }
+    return expired;
+  }
+
+  async createJob(kind: string, request: Json): Promise<string> {
+    const id = newId("job");
+    await this.db.exec(`INSERT INTO br_jobs (tenant_id, id, kind, status, request, created_at) VALUES ($1, $2, $3, 'running', $4, $5)`, [
+      this.tenant, id, kind, enc(request), Date.now(),
+    ]);
+    return id;
+  }
+
+  async finishJob(id: string, outcome: { result: Json } | { error: SerializedError }): Promise<void> {
+    const ok = "result" in outcome;
+    await this.db.exec(`UPDATE br_jobs SET status = $3, result = $4, error = $5, ended_at = $6 WHERE tenant_id = $1 AND id = $2`, [
+      this.tenant, id, ok ? "succeeded" : "failed", ok ? enc(outcome.result) : null, ok ? null : enc(outcome.error), Date.now(),
+    ]);
+  }
+
+  async getJob(id: string): Promise<{ id: string; kind: string; status: string; result: Json; error: SerializedError | null; createdAt: number; endedAt: number | null } | null> {
+    const [row] = await this.db.query(`SELECT * FROM br_jobs WHERE tenant_id = $1 AND id = $2`, [this.tenant, id]);
+    return row ? {
+      id: String(row.id), kind: String(row.kind), status: String(row.status), result: dec(row.result), error: dec(row.error),
+      createdAt: Number(row.created_at), endedAt: row.ended_at == null ? null : Number(row.ended_at),
+    } : null;
+  }
+
+  /** Jobs run in the process that took them. One that was running when its process died will not finish. */
+  async abandonJobs(before: number): Promise<number> {
+    return this.db.exec(`UPDATE br_jobs SET status = 'failed', error = $3, ended_at = $2 WHERE tenant_id = $1 AND status = 'running' AND created_at < $2`, [
+      this.tenant, before, enc({ code: "STATE", message: "the server restarted while this job was running: start it again" }),
+    ]);
+  }
+
+  private async emit(sql: Sql, event: string, body: Json): Promise<void> {
+    const now = Date.now();
+    await sql.exec(`INSERT INTO br_outbox (tenant_id, id, event, body, next_at, created_at) VALUES ($1, $2, $3, $4, $5, $5)`, [
+      this.tenant, newId("evt"), event, enc(body), now,
+    ]);
+  }
+
+  async enqueueEvent(event: string, body: Json): Promise<string> {
+    const id = newId("evt");
+    const now = Date.now();
+    await this.db.exec(`INSERT INTO br_outbox (tenant_id, id, event, body, next_at, created_at) VALUES ($1, $2, $3, $4, $5, $5)`, [
+      this.tenant, id, event, enc(body), now,
+    ]);
+    return id;
+  }
+
+  async dueEvents(limit = 20): Promise<{ id: string; event: string; body: Json; attempts: number }[]> {
+    const rows = await this.db.query(
+      `SELECT id, event, body, attempts FROM br_outbox WHERE tenant_id = $1 AND delivered_at IS NULL AND next_at <= $2 ORDER BY created_at, id LIMIT ${Math.trunc(limit)}`,
+      [this.tenant, Date.now()],
+    );
+    return rows.map((row) => ({ id: String(row.id), event: String(row.event), body: dec<Json>(row.body), attempts: Number(row.attempts) }));
+  }
+
+  async settleEvent(id: string, delivered: boolean, attempts: number): Promise<void> {
+    if (delivered) await this.db.exec(`UPDATE br_outbox SET delivered_at = $3, attempts = $4 WHERE tenant_id = $1 AND id = $2`, [this.tenant, id, Date.now(), attempts]);
+    // Backs off to an hour between tries, and keeps trying: an event is only dropped by retention.
+    else await this.db.exec(`UPDATE br_outbox SET attempts = $3, next_at = $4 WHERE tenant_id = $1 AND id = $2`, [this.tenant, id, attempts, Date.now() + Math.min(2 ** attempts * 1000, 3_600_000)]);
+  }
+
+  /**
+   * The platform's tenants. The one statement that does not filter on one tenant: it reads tenant ids and
+   * nothing else, so a process serving many tenants knows whose triggers to fire after a restart.
+   */
+  static async tenants(db: Db): Promise<string[]> {
+    return (await db.query(`SELECT tenant_id FROM br_tenants WHERE tenant_id <> '*' ORDER BY tenant_id`)).map((row) => String(row.tenant_id));
   }
 
   private where(filter: Record<string, SqlValue | undefined>): { where: string; params: SqlValue[] } {
@@ -441,7 +732,24 @@ const toRun = (row: Row): Run => ({
   endedAt: row.ended_at as number | null,
   activeMs: Number(row.active_ms),
   processMs: row.process_ms === null || row.process_ms === undefined ? null : Number(row.process_ms),
+  actor: row.actor == null ? null : String(row.actor),
   attempts: Number(row.attempts),
+  fallback: dec(row.fallback ?? null),
+});
+
+const toAgentCall = (row: Row): AgentCall => ({
+  runId: String(row.run_id),
+  seq: Number(row.seq),
+  n: Number(row.n),
+  tool: String(row.tool),
+  sig: String(row.sig),
+  effect: row.effect as AgentCall["effect"],
+  status: row.status as AgentCall["status"],
+  input: dec(row.input),
+  output: dec(row.output),
+  error: dec(row.error),
+  startedAt: Number(row.started_at),
+  endedAt: row.ended_at as number | null,
 });
 
 const toStep = (row: Row): Step => ({

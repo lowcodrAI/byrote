@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.0, not released yet
+
+- byrote is now licensed under Apache-2.0. Releases 0.1.x remain under MIT.
+- `byrote server`: one process serves every tenant of an agent platform over HTTP, the v1 protocol in `protocol/v1/`. It starts with only `BYROTE_API_KEY` set, on SQLite, or on Postgres with `BYROTE_DATABASE_URL`.
+- Tools come from the platform through one signed callback (`tools.list`, `tool.call`), so the platform keeps its users' credentials. An `auth` error fails the run with `TOOL_AUTH`, and the run resumes once the user reconnects. A `rate_limited` error is waited out and retried.
+- Every run records its `actor`, and events (`run.completed`, `run.failed`, `approval.requested`, `investigation.opened`) go to the platform through an outbox, at least once.
+- Tenants are isolated: another tenant's id is a 404. `DELETE /v1/tenants/{tenant}` erases every row of a tenant and its durable-engine records. Concurrent runs are capped per tenant and in total.
+- Every `br_*` table has row-level security on and no policy, so Supabase's Data API reads nothing from them. `bench/supabase-rls.sh` checks it on Supabase's image.
+- `llm()`, `agent()`, compile and repair can use the platform's own model through `llm.complete`. `agent()` keeps its loop inside byrote, and its tool calls carry the run's actor and their own idempotency keys.
+- Fixed: two processes starting at once on an empty Postgres database could both set up DBOS's system schema, and one would exit with "tuple concurrently updated" or a duplicate migration row. DBOS now launches under a lock, one process at a time.
+- A tenant's MCP server URL is checked on every connection, against the address the socket connects to, so a name that passed when the config was saved cannot rebind to a private address later.
+- `docker compose up` starts `byrote server` and Postgres 17 from `.env.example`. The image has two stages, runs as a non-root user, builds isolated-vm, falls back to QuickJS, and checks `/v1/health`.
+- `byrote/platform`: the TypeScript side of the protocol, with a client and one callback handler.
+- `docs/platforms.md`: add recurring tasks to an agent platform, in TypeScript and Python. Its snippets are the code the tests run. It includes the measured time from a fresh clone to the first scheduled run, and `bench/first-run.sh` reproduces it.
+- `byrote server` with no key prints one line that says how to make one. At start it checks the sandbox and names it.
+- A trigger set through the API, or a newly approved version, is armed at once instead of at the next five-second reload.
+- `sdk/python`: the Python SDK, standard library only. A typed client, `verify_signature` with several secrets for rotation, one framework-free callback handler, and a recorder. Its types are generated from the protocol's schemas. `examples/platform-python` passes the conformance suite.
+- `protocol/v1/openapi.yaml` and JSON Schemas for every envelope. Any other language implements the callback from them, and the conformance suite checks it.
+- `protocol/conformance/` checks a platform's callback handler and a byrote server.
+- Agent fallback, off by default: with `onFailure: "agent"` (or a tenant's `on_failure`), a run whose script stops with `OUTPUT_DRIFT`, `SCRIPT_ERROR` or a `TOOL_ERROR` is finished by an agent, with the version's tools under the same policy. Writes the script made are answered from the journal, never sent again. A lost connection never falls back. The run records that the agent completed it and what it cost, and an investigation opens.
+- Each tool call an agent makes, in `agent()` or a fallback, is journaled as its own sub-step. A restarted agent does not redo a finished write, and a write with no answer asks a person whether it happened. A run interrupted inside `agent()` no longer asks whether to restart the whole step.
+- A Claude Code plugin in `plugins/byrote`, with three skills: `byrote`, `byrote-repair` and `byrote-platform`. `/plugin marketplace add lowcodrAI/byrote`. `bench/skills.sh` checks that each loads on its own prompts and not on the others'.
+- Code-first over HTTP: `POST /code-first` drafts on the tenant's model with the writes held, `POST /code-first/{id}/send` sends them once and compiles. Each write is journaled as it goes out; a send whose server dies is failed once its lease runs out, listing the writes sent, not sent and unknown, and is never sent again. In both SDKs: `codeFirst`, `draft`, `sendDraft`, `refuseDraft`, and `code_first`, `draft`, `send_draft`, `refuse_draft`.
+- Code-first recording, `byrote record --code`: the model writes the module, each version runs at once with live reads and held writes, and the run you confirm is the recording. The module is then verified like a compiled one, and fixed from the recording if it fails.
+- A workflow compiles from several recordings: record the task again, or name several, and the module has to reproduce each. Verification replays every recording and counts the paths they cover. A recording joins the workflow only once its version passes. `byrote recordings` lists them; the server has `GET /workflows/{name}/recordings` and `trace_ids` on compile.
+- A repair keeps the failed run as one of the workflow's recordings, so every later version must get through it. A run the fallback agent finished brings the agent's writes as the expected result.
+
 ## 0.1.1, not released yet
 
 - Fixed: on Postgres, a process starting up could deadlock with a worker writing to the same database and exit with "deadlock detected". Opening a database now reads its schema version and changes nothing when it is current. When it is behind, one process migrates it while the others wait, and a migration that still deadlocks with a writer is retried once.

@@ -1,0 +1,384 @@
+openapi: 3.1.0
+info:
+  title: byrote v1
+  version: '1'
+  license: { name: Apache-2.0, identifier: Apache-2.0 }
+  description: |
+    The control API a platform drives, and the callbacks byrote makes to the platform (under webhooks).
+    Every path under a tenant sees that tenant only: another tenant's id is a 404. Errors are
+    application/problem+json with a stable code. Bodies over the limit are a 413, code TOO_LARGE.
+security: [{ bearer: [] }]
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, description: 'BYROTE_API_KEY, or BYROTE_APPROVER_KEY for approvals' }
+  responses:
+    Problem:
+      description: An error
+      content: { application/problem+json: { schema: { $ref: 'schemas/problem.json' } } }
+paths:
+  /v1/health:
+    get:
+      summary: 'Health, without a key'
+      security: []
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [ok, version, protocol], properties: { ok: { type: boolean }, version: { type: string }, protocol: { const: 1 } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/callback:
+    put:
+      summary: 'Set the one URL byrote calls back, and its secrets'
+      requestBody: { required: true, content: { application/json: { schema: { $ref: 'schemas/callback.json' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/hooks/{tenant}/{workflow}:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: workflow, in: path, required: true, schema: { type: string } }
+    post:
+      summary: 'A webhook trigger. No bearer key: signed like a callback (Byrote-Signature with a callback secret).'
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: {} } } }
+      responses:
+        '202': { description: OK, content: { application/json: { schema: { type: object, required: [run_id], properties: { run_id: { type: string } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/config:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+    get:
+      summary: "The tenant's config"
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: 'schemas/tenant-config.json' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+    put:
+      summary: "Replace the tenant's config"
+      requestBody: { required: true, content: { application/json: { schema: { $ref: 'schemas/tenant-config.json' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: 'schemas/tenant-config.json' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+    delete:
+      summary: 'Erase every row of the tenant, and its durable-engine records'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [erased], properties: { erased: { type: object, additionalProperties: { type: integer } } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/recordings:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+    post:
+      summary: "Start recording the platform's own agent"
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, pattern: '^[a-z][a-z0-9-]{0,62}$' }, task: { type: string }, actor: { type: string } } } } } }
+      responses:
+        '201': { description: OK, content: { application/json: { schema: { type: object, required: [id, name], properties: { id: { type: string }, name: { type: string } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/recordings/{id}/calls:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: "Add one call. Refused (422 RECORDING_REFUSED) if the tool is not in the tenant's catalog, and the whole recording with it."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: 'schemas/recording-call.json' } } } }
+      responses:
+        '201': { description: OK, content: { application/json: { schema: { type: object, required: [seq], properties: { seq: { type: integer } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/recordings/{id}/stop:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: 'Stop and keep the recording as a trace'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { result: { type: string } } } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [trace_id, calls], properties: { trace_id: { type: string }, calls: { type: integer } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/code-first:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+    post:
+      summary: "A job: the tenant's model writes the module and runs it, reads live under the policy and writes held, until it says the writes are right. The job's result is a code-first draft. A read the policy asks about is refused, since nobody is there to answer"
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name, task], properties: { name: { type: string, pattern: '^[a-z][a-z0-9-]{0,62}$' }, task: { type: string }, max_tries: { type: integer, minimum: 1, maximum: 12 } } } } } }
+      responses:
+        '202': { description: OK, content: { application/json: { schema: { type: object, required: [job_id, status], properties: { job_id: { type: string }, status: { const: running } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/code-first/{id}:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: 'A code-first draft: its module, the writes it would make, and its status'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: 'schemas/code-first-draft.json' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/code-first/{id}/send:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: "A job: a person confirmed the held writes. They go out once, each authorized again, the run becomes the recording, and the draft's module is verified against it; the result is the compile job's. Needs the approver key when the server has one. 409 unless the draft is held"
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [by], properties: { by: { type: string }, trigger: { $ref: 'schemas/trigger.json' } } } } } }
+      responses:
+        '202': { description: OK, content: { application/json: { schema: { type: object, required: [job_id, status], properties: { job_id: { type: string }, status: { const: running } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/code-first/{id}/refuse:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: 'Drop a held draft. Nothing is written. 409 unless the draft is held'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { by: { type: string } } } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: 'schemas/code-first-draft.json' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/traces/{id}:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: 'A trace'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/workflows/{workflow}/compile:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: workflow, in: path, required: true, schema: { type: string } }
+    post:
+      summary: "A job: a model writes a version from the workflow's recordings and the traces named. The traces join the workflow once the version passes verification. only leaves the earlier recordings out"
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { trace_id: { type: string }, trace_ids: { type: array, items: { type: string } }, only: { type: boolean }, trigger: { $ref: 'schemas/trigger.json' } } } } } }
+      responses:
+        '202': { description: OK, content: { application/json: { schema: { type: object, required: [job_id, status], properties: { job_id: { type: string }, status: { const: running } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/workflows/{workflow}/versions/{version}/verify:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: workflow, in: path, required: true, schema: { type: string } }
+      - { name: version, in: path, required: true, schema: { type: integer } }
+    post:
+      summary: 'A job: verification, without a model'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { live: { type: boolean } } } } } }
+      responses:
+        '202': { description: OK, content: { application/json: { schema: { type: object, required: [job_id, status], properties: { job_id: { type: string }, status: { const: running } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/jobs/{id}:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: 'A job'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: 'schemas/job.json' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/workflows:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+    get:
+      summary: 'Workflows'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items, next_cursor], properties: { items: { type: array }, next_cursor: { type: [string, 'null'] } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/workflows/{workflow}/versions:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: workflow, in: path, required: true, schema: { type: string } }
+    get:
+      summary: 'Versions, newest first'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items, next_cursor], properties: { items: { type: array }, next_cursor: { type: [string, 'null'] } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/workflows/{workflow}/versions/{version}:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: workflow, in: path, required: true, schema: { type: string } }
+      - { name: version, in: path, required: true, schema: { type: integer } }
+    get:
+      summary: 'A version: source, hash, envelope, diff to the parent'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/approvals:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+    get:
+      summary: 'Approvals, ?status=pending'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items, next_cursor], properties: { items: { type: array, items: { $ref: 'schemas/approval.json' } }, next_cursor: { type: [string, 'null'] } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/approvals/{id}:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: 'An approval, with the verification report and the diff to the parent'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: 'schemas/approval.json' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/approvals/{id}/decide:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: 'Decide. Needs BYROTE_APPROVER_KEY when it is set.'
+      requestBody: { required: true, content: { application/json: { schema: { $ref: 'schemas/decision.json' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: 'schemas/approval.json' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/workflows/{workflow}/runs:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: workflow, in: path, required: true, schema: { type: string } }
+    post:
+      summary: 'Start a run'
+      requestBody: { required: true, content: { application/json: { schema: { $ref: 'schemas/start-run.json' } } } }
+      responses:
+        '201': { description: OK, content: { application/json: { schema: { $ref: 'schemas/run.json' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/runs:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+    get:
+      summary: 'Runs, ?workflow=&status=&limit='
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items, next_cursor], properties: { items: { type: array, items: { $ref: 'schemas/run.json' } }, next_cursor: { type: [string, 'null'] } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/runs/{id}:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: 'A run'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: 'schemas/run.json' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/runs/{id}/resume:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: 'Continue a run whose process died, or that failed with TOOL_AUTH'
+      responses:
+        '202': { description: OK, content: { application/json: { schema: { $ref: 'schemas/run.json' } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/runs/{id}/timeline:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: 'A run, its steps and its timeline'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/workflows/{workflow}/receipt:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: workflow, in: path, required: true, schema: { type: string } }
+    get:
+      summary: 'Agent against compiled: measured cost and time'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/workflows/{workflow}/recordings:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: workflow, in: path, required: true, schema: { type: string } }
+    get:
+      summary: "The recordings the workflow compiles from, and replays at every verification. A run_id marks one a repair made from a run"
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items, next_cursor], properties: { items: { type: array, items: { type: object, required: [id, started_at, calls, writes, run_id, completed_by], properties: { id: { type: string }, started_at: { type: integer }, calls: { type: integer }, writes: { type: integer }, run_id: { type: [string, 'null'] }, completed_by: { enum: [agent, null] } } } }, next_cursor: { type: [string, 'null'] } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/workflows/{workflow}/recordings/{id}:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: workflow, in: path, required: true, schema: { type: string } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    delete:
+      summary: 'Leave a recording out of later compiles. The trace, and the versions verified against it, stay'
+      responses:
+        '204': { description: Dropped }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/workflows/{workflow}/trigger:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: workflow, in: path, required: true, schema: { type: string } }
+    get:
+      summary: "The trigger, and whether it is the version's or the platform's"
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Problem' }
+    put:
+      summary: 'Set a trigger without a new version'
+      requestBody: { required: true, content: { application/json: { schema: { $ref: 'schemas/trigger.json' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+        default: { $ref: '#/components/responses/Problem' }
+    delete:
+      summary: "Back to the version's own trigger"
+      responses:
+        '204': { description: Done }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/investigations:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+    get:
+      summary: 'Failures grouped by workflow, step and error'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items, next_cursor], properties: { items: { type: array }, next_cursor: { type: [string, 'null'] } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+  /v1/tenants/{tenant}/investigations/{id}/repair:
+    parameters:
+      - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: 'A job: a model proposes a patched version, which goes through approvals'
+      responses:
+        '202': { description: OK, content: { application/json: { schema: { type: object, required: [job_id, status], properties: { job_id: { type: string }, status: { const: running } } } } } }
+        default: { $ref: '#/components/responses/Problem' }
+webhooks:
+  toolsList:
+    post:
+      summary: 'Which tools a tenant, or a user, has. Signed: Byrote-Signature, Byrote-Delivery, Byrote-Protocol: 1.'
+      security: []
+      parameters:
+        - { name: Byrote-Signature, in: header, required: true, schema: { type: string }, description: 't=<unix seconds>,v1=<hex HMAC-SHA256 of "t.body">, refused if more than five minutes off' }
+        - { name: Byrote-Delivery, in: header, required: true, schema: { type: string }, description: 'The same on every retry of one delivery' }
+        - { name: Byrote-Protocol, in: header, required: true, schema: { const: '1' } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: 'schemas/tools-list.json' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: 'schemas/tools-list.reply.json' } } } }
+        '401': { description: The signature did not check out }
+  toolCall:
+    post:
+      summary: "Run one call with the tenant's or the user's credentials."
+      security: []
+      parameters:
+        - { name: Byrote-Signature, in: header, required: true, schema: { type: string }, description: 't=<unix seconds>,v1=<hex HMAC-SHA256 of "t.body">, refused if more than five minutes off' }
+        - { name: Byrote-Delivery, in: header, required: true, schema: { type: string }, description: 'The same on every retry of one delivery' }
+        - { name: Byrote-Protocol, in: header, required: true, schema: { const: '1' } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: 'schemas/tool-call.json' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: 'schemas/tool-call.reply.json' } } } }
+        '401': { description: The signature did not check out }
+  llmComplete:
+    post:
+      summary: "Optional. One turn on the platform's model."
+      security: []
+      parameters:
+        - { name: Byrote-Signature, in: header, required: true, schema: { type: string }, description: 't=<unix seconds>,v1=<hex HMAC-SHA256 of "t.body">, refused if more than five minutes off' }
+        - { name: Byrote-Delivery, in: header, required: true, schema: { type: string }, description: 'The same on every retry of one delivery' }
+        - { name: Byrote-Protocol, in: header, required: true, schema: { const: '1' } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: 'schemas/llm-complete.json' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: 'schemas/llm-complete.reply.json' } } } }
+        '401': { description: The signature did not check out }
+  event:
+    post:
+      summary: 'At least once, from a durable outbox. Acknowledge with any 2xx.'
+      security: []
+      parameters:
+        - { name: Byrote-Signature, in: header, required: true, schema: { type: string }, description: 't=<unix seconds>,v1=<hex HMAC-SHA256 of "t.body">, refused if more than five minutes off' }
+        - { name: Byrote-Delivery, in: header, required: true, schema: { type: string }, description: 'The same on every retry of one delivery' }
+        - { name: Byrote-Protocol, in: header, required: true, schema: { const: '1' } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: 'schemas/event.json' } } } }
+      responses:
+        '200': { description: Acknowledged }
+        '401': { description: The signature did not check out }

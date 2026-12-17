@@ -18,7 +18,7 @@ describe("verification", () => {
     const { report } = await judge(SOURCE, { live: true });
     expect(report.status).toBe("passed");
     expect(report.checks.map((item) => [item.id, item.status])).toEqual(
-      [["integrity", "pass"], ["replay", "pass"], ["writes", "pass"], ["determinism", "pass"], ["not-copied", "pass"], ["dry-run", "pass"]]);
+      [["integrity", "pass"], ["replay", "pass"], ["writes", "pass"], ["determinism", "pass"], ["not-copied", "pass"], ["coverage", "pass"], ["dry-run", "pass"]]);
     expect(report.writes).toHaveLength(2);
     expect(bench!.world.sent.map((call) => call.tool)).toEqual(["shop.list"]);
   });
@@ -94,6 +94,6 @@ describe("compiling", () => {
   it("refuses a recording in which nothing worked", async () => {
     const world = new World();
     const trace = { ...standardTrace(world), calls: [] };
-    await expect(compile({ trace, provider: stubProvider([]), config: { limits: { wallMs: 1, memoryMb: 1, maxToolCalls: 1 } }, store: null as never, verify: null as never })).rejects.toMatchObject({ code: "STATE" });
+    await expect(compile({ traces: [trace], provider: stubProvider([]), config: { limits: { wallMs: 1, memoryMb: 1, maxToolCalls: 1 } }, store: null as never, verify: null as never })).rejects.toMatchObject({ code: "STATE" });
   });
 });

@@ -1,0 +1,19 @@
+# Runs examples/platform-python as a service next to byrote server, for bench/first-run.sh compose.
+# On Linux, a host firewall often drops what containers send to the host, so the platform runs in the
+# compose network instead of on the host. Paths are relative to the repository root.
+services:
+  server:
+    environment:
+      BYROTE_CALLBACK_URL: http://platform:8790/byrote
+  platform:
+    image: python:3.12-slim
+    working_dir: /src
+    volumes:
+      - ./:/src:ro
+    env_file: .env
+    environment:
+      PYTHONPATH: /src/sdk/python/src
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    command: ["python", "bench/first-run/platform.py", "--byrote", "http://server:8321", "--host", "0.0.0.0"]
+    profiles: [bench]

@@ -78,6 +78,12 @@ export interface Trace {
   calls: TraceCall[];
   tools: ToolDef[];
   finalText: string;
+  /**
+   * Set on a recording made from a run, by a repair: what that run read and wrote, with its input and clock.
+   * Every later version replays it. A run that failed shows only the start of the job, so its writes must be
+   * made, and more may follow; a run an agent finished shows all of it.
+   */
+  run?: { id: string; input: Json; completedBy: "agent" | null };
 }
 
 export type Trigger =
@@ -121,7 +127,10 @@ export interface WorkflowVersion {
   source: string;
   js: string;
   envelope: Envelope;
+  /** The first recording. */
   traceId: string | null;
+  /** Every recording this version was compiled and verified against, the first one first. */
+  traceIds: string[];
   parentVersion: number | null;
   generatedBy: string;
   createdAt: number;
@@ -147,6 +156,40 @@ export interface Run {
   /** From the launch of the process that started the run to its end, when that process waited for it. Null otherwise. */
   processMs: number | null;
   attempts: number;
+  /** The platform's end user the run acts for. byrote passes it to the platform and never checks it. */
+  actor: string | null;
+  /** Set when the script failed and an agent finished the run instead (`onFailure: "agent"`). */
+  fallback: RunFallback | null;
+}
+
+export interface RunFallback {
+  by: "agent";
+  /** Why the script stopped. An investigation is open for it. */
+  failure: SerializedError;
+  /** The journal step the agent ran as. */
+  seq: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number | null;
+}
+
+/** What a run does when its script fails: fail, or let an agent finish it. */
+export type OnFailure = "fail" | "agent";
+
+/** One tool call an agent made inside a step. `n` is its place among the step's calls. */
+export interface AgentCall {
+  runId: string;
+  seq: number;
+  n: number;
+  tool: string;
+  sig: string;
+  effect: Effect;
+  status: "intent" | "done" | "error";
+  input: Json;
+  output: Json | null;
+  error: SerializedError | null;
+  startedAt: number;
+  endedAt: number | null;
 }
 
 export type StepKind = "tool" | "llm" | "approval" | "agent";
@@ -225,4 +268,9 @@ export interface VerificationReport {
   writes: { tool: string; args: Json; decision: PolicyEffect }[];
   llmCostUsd: number;
   durationMs: number;
+  /**
+   * How much of the workflow the recordings exercise. A path is the order of tools a replay called, with
+   * repeats of one tool in a row counted once: two recordings that loop over 3 and 40 items share a path.
+   */
+  coverage?: { recordings: number; paths: number };
 }

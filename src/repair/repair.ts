@@ -3,7 +3,9 @@ import { buildModule, toolTypes } from "../compile/bundle.js";
 import { compilePrompt, SYSTEM } from "../compile/compile.js";
 import { schemaHash } from "../engine/runtime.js";
 import { ByroteError } from "../errors.js";
-import { addCost, type LlmProvider } from "../llm/provider.js";
+import { addCost, ZERO_USAGE, type LlmProvider } from "../llm/provider.js";
+import { newId } from "../canonical.js";
+import { callsOf } from "../verify/verify.js";
 import type { ToolTransport } from "../mcp/transport.js";
 import { inferSchema, validate } from "../schema.js";
 import type { Store } from "../store.js";
@@ -27,7 +29,10 @@ export async function repair(options: {
   investigationId: string;
   provider: LlmProvider;
   transport: ToolTransport;
-  verify(version: WorkflowVersion, trace: Trace, regression: { run: Run; steps: Step[]; trace: Trace }): Promise<VerificationReport>;
+  /** Verifies against these recordings, the failed run's among them. */
+  verify(version: WorkflowVersion, traces: Trace[]): Promise<VerificationReport>;
+  /** Keep the failed run as one of the workflow's recordings once a proposal passes, so every later version replays it too. Default true. */
+  addRun?: boolean;
   maxTries?: number;
   onProgress?(message: string): void;
 }): Promise<Repair> {
@@ -38,11 +43,20 @@ export async function repair(options: {
   const run = await store.getRun(investigation.lastRunId);
   if (!run) throw new ByroteError("NOT_FOUND", `run ${investigation.lastRunId} was pruned; trigger the failure again first`);
   const before = await store.getVersion(run.workflow, run.version);
-  const trace = before.traceId ? await store.getTrace(before.traceId) : null;
-  if (!trace) throw new ByroteError("NOT_FOUND", `v${before.version} has no recording to verify against`);
   const steps = await store.listSteps(run.id);
+  const linked = await store.recordings(run.workflow);
+  const recorded = linked.length ? linked : (await Promise.all(before.traceIds.map((id) => store.getTrace(id)))).filter((trace): trace is Trace => trace !== null);
+  const trace = recorded.find((each) => !each.run) ?? recorded[0];
+  if (!trace) throw new ByroteError("NOT_FOUND", `v${before.version} has no recording to verify against`);
 
   const permissions = repinTools(before.envelope.permissions, options.transport, steps);
+  // The run that failed becomes a recording: this proposal, and every version after it, must get through it.
+  let fromRun = recorded.find((each) => each.run?.id === run.id) ?? null;
+  if (!fromRun) {
+    fromRun = await runRecording(store, run, steps, trace, permissions, options.transport);
+    await store.saveTrace(fromRun);
+  }
+  const traces = [...recorded.filter((each) => each.id !== fromRun!.id), fromRun];
   const declarations = toolTypes(permissions);
   const evidence = `# What is wrong
 Version ${before.version} of this workflow fails: ${investigation.errorCode} at ${investigation.step}, ${investigation.count} time(s).
@@ -65,7 +79,7 @@ Make the smallest change that fixes the cause. The module must still reproduce t
     options.onProgress?.(`proposal ${tries}`);
     const completion = await provider.complete({
       system: SYSTEM,
-      prompt: `${compilePrompt(trace, declarations)}\n\n${evidence}${feedback}`,
+      prompt: `${compilePrompt(traces, declarations)}\n\n${evidence}${feedback}`,
       schema: PROPOSAL,
     });
     costUsd = addCost(costUsd, completion.costUsd);
@@ -86,9 +100,10 @@ Make the smallest change that fixes the cause. The module must still reproduce t
     }
     const envelope: Envelope = { ...before.envelope, permissions, inputSchema: built.module.inputSchema };
     const version = await store.createVersion({
-      workflow: run.workflow, source, js: built.module.js, envelope, traceId: trace.id, parentVersion: before.version, generatedBy: `${provider.id}/${provider.model}`,
+      workflow: run.workflow, source, js: built.module.js, envelope, traceId: traces[0]!.id, traceIds: traces.map((each) => each.id),
+      parentVersion: before.version, generatedBy: `${provider.id}/${provider.model}`,
     });
-    const report = await options.verify(version, trace, { run, steps, trace });
+    const report = await options.verify(version, traces);
     if (report.status === "passed") {
       await store.updateInvestigation(investigation.id, { status: "proposed", proposedVersion: version.version });
       return { investigation: { ...investigation, status: "proposed", proposedVersion: version.version }, before, version, report, explanation, costUsd };
@@ -96,6 +111,28 @@ Make the smallest change that fixes the cause. The module must still reproduce t
     feedback = `\n\n# Your last proposal failed verification\n${report.checks.filter((check) => check.status === "fail").map((check) => `- ${check.title}: ${check.detail}`).join("\n")}\n\`\`\`ts\n${source}\`\`\``;
   }
   throw new ByroteError("STATE", `no proposal passed verification; ${investigation.id} stays open${feedback}`);
+}
+
+/**
+ * A run, as a recording: the reads it made and the writes it finished, with its input and clock. A run an
+ * agent finished brings the agent's calls too, so the recording shows the whole job.
+ */
+async function runRecording(store: Store, run: Run, steps: Step[], base: Trace, permissions: PinnedTool[], transport: ToolTransport): Promise<Trace> {
+  const calls = callsOf(steps);
+  if (run.fallback) {
+    for (const call of await store.agentCalls(run.id, run.fallback.seq)) {
+      if (call.status !== "done") continue;
+      calls.push({ seq: calls.length, tool: call.tool, effect: call.effect, args: call.input, output: call.output ?? null, startedAt: call.startedAt, durationMs: 0 });
+    }
+  }
+  const live = new Map(transport.tools().map((tool) => [tool.name, tool]));
+  const tools = permissions.map((pinned) => live.get(pinned.name) ?? base.tools.find((tool) => tool.name === pinned.name)).filter((tool) => tool !== undefined);
+  return {
+    id: newId("trc"), name: run.workflow, task: base.task, source: "run", model: run.fallback ? "fallback agent" : "none",
+    startedAt: run.now, durationMs: run.activeMs, usage: ZERO_USAGE, costUsd: run.fallback?.costUsd ?? 0, turns: 0,
+    calls: calls.map((call, seq) => ({ ...call, seq })), tools, finalText: "",
+    run: { id: run.id, input: run.input, completedBy: run.fallback ? "agent" : null },
+  };
 }
 
 const PROPOSAL: JsonSchema = {

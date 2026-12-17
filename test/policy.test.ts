@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { signature } from "../src/canonical.js";
-import { authorize, evaluate, globMatch, Permit, redeem, type PolicyContext } from "../src/policy.js";
+import { authorize, checkPolicy, evaluate, globMatch, Permit, redeem, type PolicyContext } from "../src/policy.js";
 import { guarded } from "../src/mcp/transport.js";
 import type { Json, PolicyEffect, PolicyRule } from "../src/types.js";
 import { Recorder } from "./api.js";
@@ -13,6 +13,35 @@ const send = (args: Json, rules: PolicyRule[], ctx: Partial<PolicyContext> = {})
   evaluate({ tool: "bank.transfer", args, effect: "write" }, { ...context(rules), ...ctx }).effect;
 
 describe("the policy function", () => {
+  // A policy can come from a database row or an old file that was never checked: it fails closed whatever it says.
+  it.each([["Deny"], ["block"], ["DENY"], [undefined], [null], [""], [1]])("treats a rule whose effect is %j as deny, and mints no permit", (effect) => {
+    const rules = [{ tool: "bank.*", effect } as unknown as PolicyRule];
+    expect(send({}, rules)).toBe("deny");
+    expect(authorize({ tool: "bank.transfer", args: {}, effect: "read" }, context(rules)).effect).toBe("deny");
+    const pinned = authorize({ tool: "bank.transfer", args: {}, effect: "read" }, { ...context([{ tool: "*", effect: "allow" }]), pinned: rules });
+    expect(pinned.effect).toBe("deny");
+  });
+  it("treats a default other than allow, ask or deny as deny", () => {
+    const policy = { rules: [], defaults: { read: "Allow", write: "yes" } } as unknown as PolicyContext["policy"];
+    expect(authorize({ tool: "a.b", args: {}, effect: "read" }, { policy, granted: null }).effect).toBe("deny");
+    expect(authorize({ tool: "a.b", args: {}, effect: "write" }, { policy, granted: null }).effect).toBe("deny");
+  });
+  it("refuses a policy with an unknown effect or matcher key, and names the rule", () => {
+    const bad: [unknown, RegExp][] = [
+      [{ rules: [{ tool: "bank.transfer", effect: "Deny" }] }, /rule 1 \(bank.transfer\) has effect "Deny"/],
+      [{ rules: [{ tool: "a.b", effect: "allow" }, { tool: "bank.*" }] }, /rule 2 \(bank.\*\) has effect missing/],
+      [{ rules: [{ tool: "bank.*", effect: "deny", args: { amount: { gte: 1, max: 5 } } }] }, /rule 1 \(bank.\*\), argument amount: unknown matcher "max"/],
+      [{ rules: [{ tool: "bank.*", effect: "deny", args: { path: { not: { match: "^/" } } } }] }, /inside not: unknown matcher "match"/],
+      [{ rules: [{ tool: "bank.*", effect: "deny", args: { path: {} } }] }, /empty matcher/],
+      [{ rules: [{ tool: "bank.*", effect: "deny", args: { path: { matches: "(" } } }] }, /not a valid regular expression/],
+      [{ rules: [{ tool: "bank.*", effect: "deny", when: "always" }] }, /unknown key "when"/],
+      [{ rules: [{ effect: "deny" }] }, /rule 1 needs a tool/],
+      [{ defaults: { write: "block" } }, /default for write has effect "block"/],
+      [{ rules: { tool: "*" } }, /rules must be a list/],
+    ];
+    for (const [policy, message] of bad) expect(() => checkPolicy(policy), JSON.stringify(policy)).toThrow(message);
+    expect(() => checkPolicy({ rules: [{ tool: "*", effect: "ask", args: { a: { not: { in: [1] } }, b: { equals: {} }, c: 3 } }], defaults: { read: "allow", write: "deny" } })).not.toThrow();
+  });
   it("allows reads and asks about writes when no rule matches", () => {
     expect(evaluate({ tool: "a.b", args: {}, effect: "read" }, context([])).effect).toBe("allow");
     expect(evaluate({ tool: "a.b", args: {}, effect: "write" }, context([])).effect).toBe("ask");

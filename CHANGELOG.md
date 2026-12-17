@@ -5,6 +5,10 @@
 - Policy: a `not` matcher negates another argument matcher, for example `{ "not": { "matches": "^/srv/reports/" } }`. A missing argument matches nothing, `not` included, so a deny rule on an argument the tool does not require does not fire when the argument is absent. Thanks to @20vaidehiv-lgtm (#7).
 - Releases publish to PyPI from the version tag too, through trusted publishing, when `sdk/python` has a version PyPI does not have yet. The Python SDK is unchanged and stays at 0.2.0.
 
+### Security
+
+- A policy rule with a misspelled or missing effect (`"Deny"`, `"block"`, none) let the call through with a permit. Any effect but exactly `allow` or `ask` now counts as `deny`, and a policy is checked when `byrote.config.json` loads and on `PUT /config`: an unknown effect, rule key or matcher key is an error that names the rule. A config file or tenant policy that relied on a misspelling now fails to load, on purpose.
+
 ## 0.2.0, 2026-12-17
 
 - byrote is now licensed under Apache-2.0. Releases 0.1.x remain under MIT.

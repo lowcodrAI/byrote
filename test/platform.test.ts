@@ -179,6 +179,9 @@ export default async function run(input: InputOf<typeof inputSchema>, { tools, l
     expect(completed.completed_by).toBe("agent");
     expect(r.sim.events.filter((event: any) => event.tenant === t).map((event: any) => event.event)).toContain("investigation.opened");
     expect((await r.api("PUT", `/v1/tenants/${t}/config`, { on_failure: "retry" } as Json)).status).toBe(422);
+    const misspelled = await r.api("PUT", `/v1/tenants/${t}/config`, { policy: { rules: [{ tool: "sheets.*", effect: "Deny" }] } } as Json);
+    expect(misspelled.status).toBe(422);
+    expect(misspelled.body.detail).toMatch(/rule 1 \(sheets\.\*\) has effect "Deny"/);
   });
 
   it("lists a workflow's recordings and the paths its version covers", async () => {

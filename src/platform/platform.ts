@@ -6,6 +6,7 @@ import { openDb, type Db } from "../db/db.js";
 import { ByroteError } from "../errors.js";
 import type { LlmProvider } from "../llm/provider.js";
 import { isPrivate } from "../mcp/address.js";
+import { checkPolicy } from "../policy.js";
 import { callbackTools, combine, connectServers, postCallback, type Callback, type ToolTransport } from "../mcp/transport.js";
 import { callbackProvider } from "../llm/callback.js";
 import { Store } from "../store.js";
@@ -218,6 +219,7 @@ export class Platform {
 
   /** MCP servers set through the API: http(s) URLs, not private addresses unless the operator allows them. */
   private async check(settings: TenantSettings): Promise<void> {
+    checkPolicy(settings.policy);
     onFailureMap(settings.on_failure, "on_failure");
     for (const [name, spec] of Object.entries(settings.tools?.mcp ?? {})) {
       const keys = Object.keys(spec);

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { canonical, getPath, redact, signature } from "../src/canonical.js";
 import { buildModule, readInputSchema, toolTypes } from "../src/compile/bundle.js";
@@ -119,6 +122,16 @@ it("prices known models and never guesses an unknown one", () => {
 it("config: environment wins over the file, and secrets expand from it", () => {
   const config = loadConfig("/nonexistent", { BYROTE_DATABASE_URL: "postgres://x", BYROTE_TENANT: "acme" });
   expect(config).toMatchObject({ database: "postgres://x", tenant: "acme" });
+});
+
+it("config: a policy with a misspelled effect is refused when the file loads, naming the rule", () => {
+  const dir = mkdtempSync(join(tmpdir(), "byrote-policy-"));
+  try {
+    writeFileSync(join(dir, "byrote.config.json"), JSON.stringify({ policy: { rules: [{ tool: "payments.refund", effect: "block" }] } }));
+    expect(() => loadConfig(dir, {})).toThrow(/byrote.config.json, policy: rule 1 \(payments.refund\) has effect "block"/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 it("prints a unified diff", () => {

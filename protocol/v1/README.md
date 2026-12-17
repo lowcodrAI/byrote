@@ -32,7 +32,7 @@ Endpoints, relative to `/v1/tenants/{tenant}`:
 | `GET /investigations`, `POST /investigations/{id}/repair` | Repair is a job. Its proposal goes through approvals. |
 | `GET /runs/{id}/timeline`, `GET /workflows/{name}/receipt` | |
 
-Not under a tenant: `GET /v1/health`; `PUT /v1/callback` with `{ url, secrets }`, the one URL byrote calls back; and `POST /v1/hooks/{tenant}/{workflow}`, a webhook trigger. A hook has no bearer key: it is signed like a callback, `Byrote-Signature` with one of the callback secrets, and `Byrote-Delivery` (or the signature) dedupes it.
+Not under a tenant: `GET /v1/health`; `PUT /v1/callback` with `{ url, secrets }`, the one URL byrote calls back; and `POST /v1/hooks/{tenant}/{workflow}`, a webhook trigger. A hook has no bearer key: it is signed with one of the callback secrets, like a callback, except that what is signed names the hook: `Byrote-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<scope>.<body>">`, where `<scope>` is the compact JSON array `["<tenant>","<workflow>","<delivery or empty>"]`. A signature for one tenant's or one workflow's hook is refused on another. `Byrote-Delivery`, which is signed, dedupes a delivery and its retries; without it, the signature does. `signHook()` in `byrote` and `sign_hook()` in the Python SDK compute it.
 
 ## Callbacks: byrote to the platform
 

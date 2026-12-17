@@ -5,11 +5,11 @@ from .types import Approval, CodeFirstDraft, Event, Job, LlmComplete, LlmComplet
 from .errors import AuthRequired, ByroteError, RateLimited, ToolError
 from .platform import CallContext, Platform, Tool
 from .recorder import Recorder
-from .signature import SignatureError, sign, verify_signature
+from .signature import SignatureError, sign, sign_hook, verify_signature
 
 __all__ = [
     "Approval", "AuthRequired", "ByroteError", "CallContext", "Client", "CodeFirstDraft", "Event", "Job", "LlmComplete", "LlmCompleteReply", "Platform",
     "RateLimited", "Recorder", "TenantConfig", "ToolCall", "ToolCallReply", "ToolsList", "Trigger",
-    "Run", "SignatureError", "Tenant", "Tool", "ToolError", "sign", "verify_signature",
+    "Run", "SignatureError", "Tenant", "Tool", "ToolError", "sign", "sign_hook", "verify_signature",
 ]
-__version__ = "0.2.0"
+__version__ = "0.2.1"

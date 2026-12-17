@@ -22,3 +22,17 @@ export function checkSignature(secret: string, body: string, header: string | un
   if (Math.abs(now / 1000 - t) > TOLERANCE_SECONDS) return { ok: false, reason: "timestamp outside the five-minute window" };
   return { ok: true, deliveryKey: `webhook:${sha256(`${t}.${body}`)}` };
 }
+
+/**
+ * What a platform signs for `POST /v1/hooks/{tenant}/{workflow}`: the hook it is meant for and its delivery id, then
+ * the body. A signature for one tenant's hook is not one for another's, and a changed delivery id breaks it. The
+ * JSON array is self-delimiting, so no tenant, workflow or delivery can be shifted into the body.
+ */
+export function hookPayload(tenant: string, workflow: string, delivery: string | undefined, body: string): string {
+  return `${JSON.stringify([tenant, workflow, delivery ?? ""])}.${body}`;
+}
+
+/** The `Byrote-Signature` for one delivery to one tenant's webhook trigger. Send the same `delivery` as `Byrote-Delivery`. */
+export function signHook(secret: string, hook: { tenant: string; workflow: string; delivery?: string }, body: string, now = Date.now()): string {
+  return sign(secret, hookPayload(hook.tenant, hook.workflow, hook.delivery, body), now);
+}

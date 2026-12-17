@@ -35,7 +35,7 @@ paths:
       - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
       - { name: workflow, in: path, required: true, schema: { type: string } }
     post:
-      summary: 'A webhook trigger. No bearer key: signed like a callback (Byrote-Signature with a callback secret).'
+      summary: 'A webhook trigger. No bearer key: Byrote-Signature with a callback secret over "<t>.["<tenant>","<workflow>","<delivery>"].<body>", so it is good for this hook only. See README.'
       security: []
       requestBody: { required: true, content: { application/json: { schema: {} } } }
       responses:

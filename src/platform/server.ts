@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Byrote } from "../byrote.js";
-import { newId, toJson } from "../canonical.js";
+import { newId, sha256, toJson } from "../canonical.js";
 import { ByroteError, type ErrorCode, type SerializedError } from "../errors.js";
 import { ZERO_USAGE } from "../llm/provider.js";
 import { heldWrites, sendReport, type SendEntry } from "../record/code-first.js";
@@ -10,7 +10,7 @@ import { unifiedDiff } from "../repair/repair.js";
 import { validate } from "../schema.js";
 import type { DraftRow, Store } from "../store.js";
 import type { Approval, Investigation, Json, Run, Step, Trace, Trigger, VerificationReport, WorkflowVersion } from "../types.js";
-import { checkSignature } from "../triggers/webhook.js";
+import { checkSignature, hookPayload } from "../triggers/webhook.js";
 import { VERSION } from "../version.js";
 import { TENANT_ID, type Platform, type TenantSettings } from "./platform.js";
 
@@ -379,7 +379,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     const override = (await platform.settings(request.params.tenant!)).triggers?.[request.params.name!];
     const trigger = override ?? (await byrote.version(request.params.name!)).envelope.trigger;
     if (trigger.type !== "webhook") throw new ByroteError("NOT_FOUND", `${request.params.name} is not triggered by a webhook`);
-    const run = await (await byrote.runtime()).start(request.params.name!, request.body ?? {}, { trigger: "webhook", dedupeKey: `webhook:${request.params.delivery}` });
+    const run = await (await byrote.runtime()).start(request.params.name!, request.body ?? {}, { trigger: "webhook", dedupeKey: request.params.delivery! });
     return { status: 202, body: { run_id: run.id } };
   });
 
@@ -417,7 +417,11 @@ async function handle(platform: Platform, routes: Route[], options: ServerOption
       const raw = await readRaw(req, options.maxBodyBytes ?? MiB);
       const callback = await platform.callback();
       const header = req.headers["byrote-signature"];
-      const checks = (callback?.secrets ?? []).map((secret) => checkSignature(secret, raw, typeof header === "string" ? header : undefined));
+      const deliveryHeader = req.headers["byrote-delivery"];
+      const delivery = typeof deliveryHeader === "string" && deliveryHeader ? deliveryHeader : undefined;
+      // The tenant, the workflow and the delivery id are signed with the body: a signature is good for one hook only.
+      const signed = hookPayload(params.tenant ?? "", params.name ?? "", delivery, raw);
+      const checks = (callback?.secrets ?? []).map((secret) => checkSignature(secret, signed, typeof header === "string" ? header : undefined));
       const passed = checks.find((check) => check.ok);
       if (!passed || !passed.ok) throw new ByroteError("UNAUTHORIZED", `bad signature: ${checks.map((check) => (check.ok ? "" : check.reason)).filter(Boolean)[0] ?? "no callback secret is set"}`);
       let body: Json = null;
@@ -426,8 +430,9 @@ async function handle(platform: Platform, routes: Route[], options: ServerOption
       } catch {
         throw new ByroteError("INPUT_INVALID", "the body is not JSON");
       }
-      const delivery = req.headers["byrote-delivery"];
-      const result = await found[2](platform, { method, params: { ...params, delivery: typeof delivery === "string" ? delivery : passed.deliveryKey }, query: url.searchParams, body, approver: false });
+      // A retry signs again with a new timestamp but the same delivery id, so the id dedupes it; without one, the signature does.
+      const dedupe = delivery ? `webhook:${sha256(JSON.stringify([params.name, delivery]))}` : passed.deliveryKey;
+      const result = await found[2](platform, { method, params: { ...params, delivery: dedupe }, query: url.searchParams, body, approver: false });
       return reply(res, result.status ?? 200, result.body);
     }
     if (url.pathname !== "/v1/health") {

@@ -66,6 +66,27 @@ sent = acme.wait_job(acme.send_draft(draft["id"], by="ada@acme.example"))
 
 A draft is sent at most once: a second send gets a 409. Each write is journaled in the draft as it goes out. If a write fails, or the server dies while sending, the draft becomes `failed`, and its `outcome` lists which writes went out, which did not, and which may have: it is never sent again. When the server has an approver key, only that key can send a draft. A read the policy asks about is refused while the module runs, since nobody is there to answer: allow the reads it needs in the tenant's policy.
 
+### Or start it from your own events: a webhook trigger
+
+Set a workflow's trigger to `{ "type": "webhook" }`, then post its input to `POST /v1/hooks/{tenant}/{workflow}`. A hook takes no bearer key. Sign it with one of your callback secrets, over the tenant, the workflow and the delivery id as well as the body, so a delivery is good for that one hook. Send the same delivery id with each retry: it starts one run.
+
+```ts
+import { signHook } from "byrote";
+
+const body = JSON.stringify({ order: "ord_42" });
+await fetch(`${BYROTE_URL}/v1/hooks/acme/orders-sync`, {
+  method: "POST", body,
+  headers: { "content-type": "application/json", "byrote-delivery": "evt_42", "byrote-signature": signHook(SECRET, { tenant: "acme", workflow: "orders-sync", delivery: "evt_42" }, body) },
+});
+```
+
+```python
+from byrote import sign_hook
+
+signature = sign_hook(SECRET, "acme", "orders-sync", body, delivery="evt_42")
+# headers: Byrote-Signature: signature, Byrote-Delivery: evt_42
+```
+
 ## What comes back
 
 byrote posts events to the same URL, at least once: `run.completed`, `run.failed`, `approval.requested` and `investigation.opened`. A run that loses a user's connection fails with `TOOL_AUTH` and names the actor. Ask that user to reconnect, then resume the run. Writes that already finished are not repeated.

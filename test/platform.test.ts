@@ -2,7 +2,7 @@ import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import { SCHEMA } from "../src/db/schema.js";
 import { postCallback } from "../src/mcp/transport.js";
-import { sign } from "../src/triggers/webhook.js";
+import { sign, signHook } from "../src/triggers/webhook.js";
 import type { Json } from "../src/types.js";
 import { DATABASES } from "./helpers.js";
 import { onboard, rig, runToEnd, SECRET, unique } from "./platform-rig.js";
@@ -144,13 +144,60 @@ export default async function run(input: InputOf<typeof inputSchema>, { tools, l
     const base = `http://127.0.0.1:${(r.server.address() as AddressInfo).port}`;
     const post = (body: string, signature: string) => fetch(`${base}${hook}`, { method: "POST", headers: { "byrote-signature": signature, "content-type": "application/json" }, body });
     const body = JSON.stringify({});
-    expect((await post(body, sign("not-the-shared-secret-000", body))).status).toBe(401);
-    expect((await post(body, sign(SECRET, body, Date.now() - 6 * 60_000))).status).toBe(401);
-    expect((await post(`{"x":1}`, sign(SECRET, body))).status).toBe(401);
-    const accepted = await post(body, sign(SECRET, body));
+    const signed = (secret: string, now?: number) => signHook(secret, { tenant: t, workflow: "contacts-to-sheet" }, body, now);
+    expect((await post(body, signed("not-the-shared-secret-000"))).status).toBe(401);
+    expect((await post(body, signed(SECRET, Date.now() - 6 * 60_000))).status).toBe(401);
+    expect((await post(`{"x":1}`, signed(SECRET))).status).toBe(401);
+    // The Python SDK's sign_hook pins these same values.
+    expect(signHook("s".repeat(20), { tenant: "acme", workflow: "orders.sync", delivery: "dlv_1" }, '{"id":1}', 1797000000000)).toBe("t=1797000000,v1=68cbeb0180a81e28b21af76dd69aee06f6c0c4881793be3f8c3b4e07231ca655");
+    // A signature over the body alone, as 0.2.0 checked it, names no hook and is refused.
+    expect((await post(body, sign(SECRET, body))).status).toBe(401);
+    const accepted = await post(body, signed(SECRET));
     expect(accepted.status).toBe(202);
     const { run_id: runId } = (await accepted.json()) as { run_id: string };
     expect((await r.until(() => r.api("GET", `/v1/tenants/${t}/runs/${runId}`), (run) => run.body.status === "completed", "the webhook run")).body.trigger).toBe("webhook");
+  });
+
+  it("a signed hook delivery starts one run on the one hook it was signed for, however it is replayed", async () => {
+    const r = await rig(database);
+    const [a, b] = [`acme-${unique()}`, `globex-${unique()}`];
+    for (const tenant of [a, b]) {
+      await onboard(r, tenant);
+      expect((await r.api("PUT", `/v1/tenants/${tenant}/workflows/contacts-to-sheet/trigger`, { type: "webhook" })).status).toBe(200);
+    }
+    const base = `http://127.0.0.1:${(r.server.address() as AddressInfo).port}`;
+    const post = async (tenant: string, workflow: string, signature: string, delivery?: string) => {
+      const response = await fetch(`${base}/v1/hooks/${tenant}/${workflow}`, {
+        method: "POST", body: "{}", headers: { "byrote-signature": signature, "content-type": "application/json", ...(delivery ? { "byrote-delivery": delivery } : {}) },
+      });
+      return { status: response.status, run: response.ok ? ((await response.json()) as { run_id: string }).run_id : null };
+    };
+    const runs = async (tenant: string) => (await r.api("GET", `/v1/tenants/${tenant}/runs`)).body.items.length as number;
+    const [before, others] = [await runs(a), await runs(b)];
+
+    // With a delivery id: the id is signed, so it cannot be changed to start a second run, and a re-signed retry is the same run.
+    const signature = signHook(SECRET, { tenant: a, workflow: "contacts-to-sheet", delivery: "dlv_1" }, "{}");
+    const first = await post(a, "contacts-to-sheet", signature, "dlv_1");
+    expect(first.status).toBe(202);
+    expect(await post(a, "contacts-to-sheet", signature, "dlv_1")).toEqual(first);
+    expect((await post(a, "contacts-to-sheet", signature, "dlv_2")).status).toBe(401);
+    expect((await post(a, "contacts-to-sheet", signature)).status).toBe(401);
+    const retried = signHook(SECRET, { tenant: a, workflow: "contacts-to-sheet", delivery: "dlv_1" }, "{}", Date.now() + 2_000);
+    expect(await post(a, "contacts-to-sheet", retried, "dlv_1")).toEqual(first);
+
+    // Another tenant's hook, or another workflow's, does not take it.
+    expect((await post(b, "contacts-to-sheet", signature, "dlv_1")).status).toBe(401);
+    expect((await post(a, "other-workflow", signature, "dlv_1")).status).toBe(401);
+
+    // Without a delivery id, the signature dedupes: the same request twice is one run.
+    const bare = signHook(SECRET, { tenant: a, workflow: "contacts-to-sheet" }, "{}");
+    const once = await post(a, "contacts-to-sheet", bare);
+    expect(once.status).toBe(202);
+    expect(await post(a, "contacts-to-sheet", bare)).toEqual(once);
+    expect((await post(a, "contacts-to-sheet", bare, "dlv_3")).status).toBe(401);
+
+    expect(await runs(a)).toBe(before + 2);
+    expect(await runs(b)).toBe(others);
   });
 
   it("refuses a recorded call the tenant's catalog does not have, and a body that is too large", async () => {

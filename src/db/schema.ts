@@ -1,5 +1,13 @@
+/**
+ * Raise it with any change to SCHEMA, ADDED_COLUMNS or IMMUTABILITY. A database already at this version is not
+ * migrated on open, so a change made without raising it never reaches one.
+ */
+export const SCHEMA_VERSION = 1;
+
 // JSON is stored as text and time as epoch milliseconds so both dialects share one schema.
 export const SCHEMA = [
+  // One row for the whole database: the schema belongs to no tenant.
+  `CREATE TABLE IF NOT EXISTS br_schema (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS br_traces (
     tenant_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL, created_at BIGINT NOT NULL,
     PRIMARY KEY (tenant_id, id))`,

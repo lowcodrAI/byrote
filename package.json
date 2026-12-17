@@ -1,6 +1,6 @@
 {
   "name": "byrote",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Code Mode writes code every run. byrote writes it once. Record an AI agent's tool calls, compile them into a typed, tested, durable workflow, and replay it without an LLM.",
   "keywords": [
     "ai-agents",

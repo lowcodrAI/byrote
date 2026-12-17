@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1, not released yet
+
+- Fixed: on Postgres, a process starting up could deadlock with a worker writing to the same database and exit with "deadlock detected". Opening a database now reads its schema version and changes nothing when it is current. When it is behind, one process migrates it while the others wait, and a migration that still deadlocks with a writer is retried once.
+
 ## 0.1.0, not released yet
 
 The first version.

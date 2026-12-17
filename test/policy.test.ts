@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { signature } from "../src/canonical.js";
 import { authorize, evaluate, globMatch, Permit, redeem, type PolicyContext } from "../src/policy.js";
@@ -85,7 +85,8 @@ describe("permits", () => {
 
 describe("there is no second door", () => {
   const src = join(import.meta.dirname, "../src");
-  const files = (readdirSync(src, { recursive: true }) as string[]).filter((file) => file.endsWith(".ts")).map((file) => ({ file, text: readFileSync(join(src, file), "utf8") }));
+  // readdirSync gives "mcp\\transport.ts" on Windows; the expectations below use "/".
+  const files = (readdirSync(src, { recursive: true }) as string[]).filter((file) => file.endsWith(".ts")).map((file) => ({ file: file.split(sep).join("/"), text: readFileSync(join(src, file), "utf8") }));
   const having = (pattern: RegExp) => files.filter(({ text }) => pattern.test(text)).map(({ file }) => file).sort();
 
   it("only the transport can call a tool server", () => {

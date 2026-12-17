@@ -1,5 +1,6 @@
 import { canonical } from "../canonical.js";
-import { buildModule, toolTypes } from "../compile/bundle.js";
+import { toolTypes } from "../compile/bundle.js";
+import { buildIsolated } from "../compile/isolated.js";
 import { compilePrompt, SYSTEM } from "../compile/compile.js";
 import { schemaHash } from "../engine/runtime.js";
 import { ByroteError } from "../errors.js";
@@ -93,7 +94,7 @@ Make the smallest change that fixes the cause. The module must still reproduce t
     if (source === before.source && canonical(permissions) === canonical(before.envelope.permissions)) {
       throw new ByroteError("STATE", `no code change proposed: ${explanation}`);
     }
-    const built = buildModule(source, declarations);
+    const built = await buildIsolated(source, declarations);
     if (!built.module) {
       feedback = `\n\n# Your last proposal does not compile\n${built.problems.join("\n")}`;
       continue;

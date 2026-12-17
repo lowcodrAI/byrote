@@ -6,7 +6,8 @@ import { addCost, addUsage, ZERO_USAGE, type LlmProvider } from "../llm/provider
 import { inferSchema, validate } from "../schema.js";
 import type { Store } from "../store.js";
 import type { Envelope, Json, JsonSchema, PinnedTool, Trace, Trigger, Usage, VerificationReport, WorkflowVersion } from "../types.js";
-import { buildModule, CONTEXT_TYPES, toolTypes } from "./bundle.js";
+import { CONTEXT_TYPES, toolTypes } from "./bundle.js";
+import { buildIsolated } from "./isolated.js";
 
 export interface CompileOptions {
   /** One recording or several of the same task. The module must reproduce every one. */
@@ -94,7 +95,7 @@ export async function compile(options: CompileOptions): Promise<CompileResult> {
     }
 
     options.onProgress?.({ try: tries, stage: "checking" });
-    const built = buildModule(source, declarations);
+    const built = await buildIsolated(source, declarations);
     if (!built.module) {
       options.onProgress?.({ try: tries, stage: "checking", problems: built.problems });
       feedback = attempted(source, "It does not compile", built.problems);

@@ -26,6 +26,10 @@ That is all it needs: without `BYROTE_DATABASE_URL` it keeps its data in `.byrot
 
 The limits in this table are whole numbers. One that is not, or is 0, stops the server at start with an error that names it, rather than switching the limit off.
 
+What a tenant controls is bounded too, so that it costs that tenant and no other:
+
+- **Type-check.** A module is type-checked in a process of its own: 512 MB, 20 s and 256 kB of source at most, four at a time. Past a limit, the module does not compile, and the error says which limit.
+
 ## Isolation
 
 Every statement filters on the tenant, and each tenant's store is bound to its id. An id that belongs to another tenant answers 404, never 403, so a tenant cannot even learn that it exists. `DELETE /v1/tenants/{tenant}` erases every row of that tenant, in every table, and its records in the durable engine; `test/platform.test.ts` checks that nothing is left.

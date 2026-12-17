@@ -1,5 +1,6 @@
 import { canonical, newId, redact, signature, toJson } from "../canonical.js";
-import { buildModule, CONTEXT_TYPES, toolTypes, type CompiledModule } from "../compile/bundle.js";
+import { CONTEXT_TYPES, toolTypes, type CompiledModule } from "../compile/bundle.js";
+import { buildIsolated } from "../compile/isolated.js";
 import type { Config } from "../config.js";
 import { completeTyped, schemaHash, type LlmRequest } from "../engine/runtime.js";
 import { ByroteError, serializeError } from "../errors.js";
@@ -151,7 +152,7 @@ export async function draftCodeFirst(options: Omit<CodeFirstOptions, "confirmWri
   };
   let declarations = typesOf(seen);
   /** A module is done only if it also compiles against the types of exactly what its run read. */
-  const settle = (found: Attempt): string[] => buildModule(found.source, typesOf(readsOf(found))).problems;
+  const settle = async (found: Attempt): Promise<string[]> => (await buildIsolated(found.source, typesOf(readsOf(found)))).problems;
   let usage = ZERO_USAGE;
   let costUsd: number | null = 0;
   let feedback = "";
@@ -174,7 +175,7 @@ export async function draftCodeFirst(options: Omit<CodeFirstOptions, "confirmWri
     const answer = completion.json as { source: string; done: boolean };
     const source = `${answer.source.trim()}\n`;
     if (answer.done && good && (!answer.source.trim() || source === good.source)) {
-      const problems = settle(good);
+      const problems = await settle(good);
       if (!problems.length) {
         accepted = good;
         break;
@@ -182,7 +183,7 @@ export async function draftCodeFirst(options: Omit<CodeFirstOptions, "confirmWri
       feedback = typed(good.source, problems);
       continue;
     }
-    const built = buildModule(source, declarations);
+    const built = await buildIsolated(source, declarations);
     if (!built.module) {
       options.onProgress?.({ try: tries, stage: "failed", detail: built.problems[0] });
       feedback = `\n\n# Your last module\nIt does not compile:\n${built.problems.map((problem) => `- ${problem}`).join("\n")}\n\n\`\`\`ts\n${source}\`\`\``;
@@ -204,7 +205,7 @@ export async function draftCodeFirst(options: Omit<CodeFirstOptions, "confirmWri
     good = result.attempt;
     // Nothing to judge without a call: a module that does nothing is not done.
     if (answer.done && result.attempt.steps.length > 0) {
-      const problems = settle(good);
+      const problems = await settle(good);
       if (!problems.length) {
         accepted = good;
         break;

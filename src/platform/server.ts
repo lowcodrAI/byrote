@@ -45,6 +45,9 @@ const MiB = 1024 * 1024;
 
 /** `byrote server`: the platform protocol over HTTP. Every route under a tenant sees that tenant's store and nothing else. */
 export function createPlatformServer(platform: Platform, options: ServerOptions): Server {
+  // The first check of a process prepares the validator itself: about 20 ms, on the thread every tenant shares.
+  // The server spends them here, before it listens, and not in the middle of a tenant's request.
+  validate({}, null);
   const routes: Route[] = [];
   /** `approver`: the approver key may call this route. It may call no other. */
   const route = (method: string, path: string, handler: Handler, approver = false) => {

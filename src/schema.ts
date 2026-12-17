@@ -3,11 +3,82 @@ import addFormatsModule from "ajv-formats";
 import { OutOfTime, timed } from "./timed.js";
 import type { Json, JsonSchema } from "./types.js";
 
-const ajv = new Ajv2020({ strict: false, allErrors: true, useDefaults: true });
-(addFormatsModule as unknown as (a: Ajv2020) => void)(ajv);
-const compiled = new WeakMap<JsonSchema, ValidateFunction>();
+const addFormats = addFormatsModule as unknown as (ajv: Ajv2020) => void;
+const OPTIONS = { strict: false, allErrors: true, useDefaults: true } as const;
+
+/**
+ * What a schema may hold. A schema can be a tenant's: its module's inputSchema, its server's tool schemas, the
+ * schema its module hands to llm(). Preparing one costs time on the thread that serves every tenant, a few
+ * microseconds for each key and value, far more once a list of alternatives or of patterns grows long, and a few
+ * hundred levels of nesting end in a stack overflow. Past any of these limits a schema is not prepared at all.
+ */
+export const SCHEMA_LIMITS: SchemaLimits = { entries: 3_000, depth: 64, patterns: 256, alternatives: 64, chars: 256 * 1024 };
+
+export interface SchemaLimits {
+  /** Keys and values, counted together. */
+  entries: number;
+  /** Levels of nesting, of objects and of lists. */
+  depth: number;
+  /** `pattern`s, and the keys of `patternProperties`. */
+  patterns: number;
+  /** Members of one `oneOf`, `anyOf` or `allOf`. */
+  alternatives: number;
+  /** Characters, of keys and of strings. */
+  chars: number;
+}
 
 const PATTERN_MS = 250;
+const UNCHECKED = "value could not be checked";
+
+/**
+ * Why a schema is too much to prepare, as the end of a sentence that starts with "its schema", or null.
+ * One walk, which stops at the first limit it passes. What it costs is set by the limits, not by the schema,
+ * but for an object with very many keys: the language lists them all before it hands over the first.
+ */
+export function schemaProblem(schema: unknown, limits: SchemaLimits = SCHEMA_LIMITS): string | null {
+  let entries = 0;
+  let patterns = 0;
+  let chars = 0;
+  const large = `is too large to check: it holds more than ${limits.entries} keys and values`;
+  const walk = (node: unknown, depth: number): string | null => {
+    if (++entries > limits.entries) return large;
+    if (typeof node === "string") return (chars += node.length) > limits.chars ? `is too large to check: it holds more than ${limits.chars} characters of text` : null;
+    if (typeof node !== "object" || node === null) return null;
+    if (depth >= limits.depth) return `is too deep to check: it nests more than ${limits.depth} levels`;
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const problem = walk(item, depth + 1);
+        if (problem) return problem;
+      }
+      return null;
+    }
+    for (const key in node) {
+      const value = (node as Record<string, unknown>)[key];
+      if (++entries > limits.entries) return large;
+      if ((chars += key.length) > limits.chars) return `is too large to check: it holds more than ${limits.chars} characters of text`;
+      if (key === "pattern" && typeof value === "string") patterns++;
+      // Each of its keys is a regular expression.
+      if (key === "patternProperties" && typeof value === "object" && value !== null) for (const _ in value) if (++patterns > limits.patterns) break;
+      if (patterns > limits.patterns) return `has too many patterns to check: more than ${limits.patterns}`;
+      // The code for a oneOf nests once per alternative, and its cost grows with the square of their number.
+      if ((key === "oneOf" || key === "anyOf" || key === "allOf") && Array.isArray(value) && value.length > limits.alternatives) {
+        return `has ${key === "oneOf" ? "a" : "an"} ${key} of more than ${limits.alternatives} alternatives, which is too many to check`;
+      }
+      const problem = walk(value, depth + 1);
+      if (problem) return problem;
+    }
+    return null;
+  };
+  return walk(schema, 0);
+}
+
+// ajv's optimizer is for code compiled once and run for as long as a process lives. A schema here is compiled for
+// a run, and without the optimizer that takes between a half and a quarter of the time.
+const ajv = new Ajv2020({ ...OPTIONS, code: { optimize: false } });
+addFormats(ajv);
+
+/** A schema's check, or the reason it has none. Kept with the schema: a refusal costs a walk once, not each time. */
+const prepared = new WeakMap<JsonSchema, ValidateFunction | string>();
 /** Whether a schema carries a regular expression of its author's. Most do not, and are checked without a clock. */
 const patterned = new WeakMap<JsonSchema, boolean>();
 /** Schemas whose patterns ran out of time once. They are not run again: each run would hold the thread for its whole allowance. */
@@ -19,19 +90,27 @@ function hasPattern(node: unknown): boolean {
   return "pattern" in node || "patternProperties" in node || Object.values(node).some(hasPattern);
 }
 
+function prepare(schema: JsonSchema): ValidateFunction | string {
+  // Walked before anything else touches it: even a copy of a schema with a million keys takes its time.
+  const problem = schemaProblem(schema);
+  if (problem) return `${UNCHECKED}: its schema ${problem}`;
+  const { $schema: _dialect, $id: _id, ...rest } = schema;
+  patterned.set(schema, hasPattern(rest));
+  return ajv.compile(rest);
+}
+
 /** Null when valid, else a readable reason. Fills in defaults on `value`. */
 export function validate(schema: JsonSchema, value: unknown): string | null {
-  let check = compiled.get(schema);
-  if (!check) {
-    const { $schema: _dialect, $id: _id, ...rest } = schema;
-    check = ajv.compile(rest);
-    compiled.set(schema, check);
-    patterned.set(schema, hasPattern(rest));
+  let check = prepared.get(schema);
+  if (check === undefined) {
+    check = prepare(schema);
+    prepared.set(schema, check);
   }
+  if (typeof check === "string") return check;
   if (!patterned.get(schema)) return check(value) ? null : explain(check.errors ?? []);
   // A schema can be a tenant's (its module's inputSchema, its server's tool schemas) and the value its module's:
   // `"pattern": "^(a+)+$"` against thirty characters holds this thread for seconds, and twice as long for each one more.
-  const slow = `value could not be checked: a pattern in its schema takes longer than ${PATTERN_MS} ms on it. Use one that does not backtrack`;
+  const slow = `${UNCHECKED}: a pattern in its schema takes longer than ${PATTERN_MS} ms on it. Use one that does not backtrack`;
   if (tooSlow.has(schema)) return slow;
   const run = check;
   try {

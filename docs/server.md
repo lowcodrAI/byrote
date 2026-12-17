@@ -29,6 +29,7 @@ The limits in this table are whole numbers. One that is not, or is 0, stops the 
 What a tenant controls is bounded too, so that it costs that tenant and no other:
 
 - **Type-check.** A module is type-checked in a process of its own: 512 MB, 20 s and 256 kB of source at most, four at a time. Past a limit, the module does not compile, and the error says which limit.
+- **MCP servers.** One answer from a tenant's server is cut off at 32 MB, and its list of tools at 100 pages.
 
 ## Isolation
 

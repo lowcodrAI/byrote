@@ -2,7 +2,7 @@ import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
-import { Readable } from "node:stream";
+import { pipeline, Readable, Transform } from "node:stream";
 import { isPrivate } from "./address.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -77,7 +77,10 @@ export async function connectServers(config: Pick<Config, "mcpServers" | "effect
         await client.connect(openTransport(server, spec, config.root));
         clients.set(server, client);
         let cursor: string | undefined;
+        let pages = 0;
         do {
+          // A server that always has one more page would be listed until the memory ran out.
+          if (++pages > MAX_TOOL_PAGES) throw new Error(`${server} lists more than ${MAX_TOOL_PAGES} pages of tools`);
           const page = await client.listTools(cursor ? { cursor } : {});
           for (const tool of page.tools) {
             const name = `${server}.${tool.name}`;
@@ -125,6 +128,13 @@ export async function connectServers(config: Pick<Config, "mcpServers" | "effect
   );
 }
 
+const MAX_TOOL_PAGES = 100;
+/**
+ * The most one answer from a tenant's server may weigh. Twice what a sandbox message may carry, because MCP sends
+ * a tool's JSON inside a JSON string; anything larger could not reach the workflow anyway.
+ */
+export const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+
 /**
  * fetch over node:http(s), whose lookup refuses private addresses. The check runs when the socket connects, on the
  * address it connects to, so a name that resolved to a public address when the config was saved cannot rebind later.
@@ -133,8 +143,8 @@ export const publicFetch = addressGuardedFetch(isPrivate);
 /** For a tenant's server when the operator allows private addresses: no address refused, error bodies still dropped. */
 const anyAddressFetch = addressGuardedFetch(() => false);
 
-/** `refuse` decides which addresses may not be reached; tests pass their own. */
-export function addressGuardedFetch(refuse: (address: string) => boolean) {
+/** `refuse` decides which addresses may not be reached; tests pass their own, and their own size limit. */
+export function addressGuardedFetch(refuse: (address: string) => boolean, maxBytes = MAX_RESPONSE_BYTES) {
   return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
   const url = new URL(input instanceof Request ? input.url : input);
   const lookup: LookupFunction = (hostname, options, done) => {
@@ -166,7 +176,20 @@ export function addressGuardedFetch(refuse: (address: string) => boolean) {
         response.resume();
         return resolve(new Response(null, { status, headers: out }));
       }
-      resolve(new Response(status === 204 || status === 304 ? null : (Readable.toWeb(response) as ReadableStream), { status, headers: out }));
+      if (status === 204 || status === 304) return resolve(new Response(null, { status, headers: out }));
+      // The server is the tenant's and so is the length of its answer. Whoever reads the body buffers all of it,
+      // on the heap every tenant shares, so the stream ends with an error at the limit.
+      let seen = 0;
+      const counted = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          seen += chunk.length;
+          if (seen > maxBytes) done(new ByroteError("TOO_LARGE", `${url.hostname} answered with more than ${maxBytes} bytes`));
+          else done(null, chunk);
+        },
+      });
+      // pipeline, not pipe: when either end stops, the socket is closed and the server stops being read.
+      const body = pipeline(response, counted, (error) => void (error && request.destroy()));
+      resolve(new Response(Readable.toWeb(body) as ReadableStream, { status, headers: out }));
     });
     request.on("error", reject);
     init?.signal?.addEventListener("abort", () => request.destroy(new Error("aborted")), { once: true });

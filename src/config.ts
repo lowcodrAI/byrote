@@ -64,6 +64,20 @@ export const DEFAULT_MODEL = "claude-opus-5-5";
 
 export const DEFAULT_LIMITS: Limits = { wallMs: 300_000, memoryMb: 128, maxToolCalls: 200 };
 
+/**
+ * The lower of each limit. What a tenant asks for, and what a version was compiled with, never exceeds the limits
+ * of whoever runs the process: a version keeps its envelope for good, and the config it was compiled under may
+ * have allowed more than this one does.
+ */
+export function capLimits(ceiling: Limits | undefined, asked: Partial<Limits> | undefined): Limits {
+  const limits = { ...DEFAULT_LIMITS, ...ceiling };
+  for (const key of ["wallMs", "memoryMb", "maxToolCalls"] as const) {
+    const value = asked?.[key];
+    if (typeof value === "number" && value >= 1) limits[key] = ceiling ? Math.min(limits[key], value) : value;
+  }
+  return limits;
+}
+
 type ConfigFile = Partial<Omit<Config, "root" | "llm" | "limits" | "policy" | "mcp" | "onFailure">> & {
   onFailure?: OnFailure | Record<string, OnFailure>;
   mcp?: Partial<Config["mcp"]>;

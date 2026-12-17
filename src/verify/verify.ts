@@ -1,5 +1,5 @@
 import { canonical, sha256, signature, toJson } from "../canonical.js";
-import type { Config } from "../config.js";
+import { capLimits, type Config } from "../config.js";
 import { completeTyped, type LlmRequest } from "../engine/runtime.js";
 import { ByroteError, serializeError } from "../errors.js";
 import { addCost, type LlmProvider } from "../llm/provider.js";
@@ -15,7 +15,7 @@ export interface VerifyOptions {
   version: WorkflowVersion;
   /** The version's recordings, the first one first. Each is replayed; fixtures come only from them. */
   traces: Trace[];
-  config: Pick<Config, "policy" | "sandbox">;
+  config: Pick<Config, "policy" | "sandbox"> & Partial<Pick<Config, "limits">>;
   /** Real judgments for llm() steps. Opened only if the script makes one. */
   llm(): Promise<LlmProvider>;
   /** Live servers: also runs against today's real data, with writes simulated. */
@@ -68,7 +68,7 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
   /** One sandboxed pass. `read` supplies data; writes are only ever written down. */
   const pass = async (tape: Tape, now: number, input: Json, opts: { live?: ToolTransport; novel?: "ask" | "stub" } = {}): Promise<Pass> => {
     const result = await runSandboxed({
-      js: version.js, input, now, seed: 1, limits: version.envelope.limits, driver: config.sandbox.driver,
+      js: version.js, input, now, seed: 1, limits: capLimits(config.limits, version.envelope.limits), driver: config.sandbox.driver,
       onCall: async (call) => {
         if (call.kind === "approval") return { approved: true, by: "verification", note: null };
         if (call.kind === "llm") return judge(call, opts.novel ?? "ask");

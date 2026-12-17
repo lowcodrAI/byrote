@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { Byrote } from "../byrote.js";
-import { loadConfig, onFailureMap, type Config } from "../config.js";
+import { capLimits, loadConfig, onFailureMap, type Config } from "../config.js";
 import { openDb, type Db } from "../db/db.js";
 import { ByroteError } from "../errors.js";
 import type { LlmProvider } from "../llm/provider.js";
@@ -185,14 +185,15 @@ export class Platform {
     const store = this.store(id);
     const settings = await this.settings(id);
     // Settings stored by a version that checked less are checked now: what is wrong fails this tenant, by name, and no other.
-    checkSettings(settings);
+    checkSettings(settings, null);
     if (!(await store.getSettings())) await store.putSettings({});
     await store.abandonJobs(Date.now());
     const config: Config = {
       ...this.base,
       tenant: id,
       policy: { ...this.base.policy, ...settings.policy, rules: settings.policy?.rules ?? this.base.policy.rules },
-      limits: { ...this.base.limits, ...settings.limits },
+      // The operator's limits are the ceiling: a tenant may ask for less, and is never given more.
+      limits: capLimits(this.base.limits, settings.limits),
       effects: { ...this.base.effects, ...settings.effects },
       idempotent: [...this.base.idempotent, ...(settings.idempotent ?? [])],
       retentionDays: settings.retention_days ?? this.base.retentionDays,
@@ -232,7 +233,7 @@ export class Platform {
 
   /** MCP servers set through the API: http(s) URLs, not private addresses unless the operator allows them. */
   private async check(settings: TenantSettings): Promise<void> {
-    checkSettings(settings);
+    checkSettings(settings, this.base.limits);
     for (const [name, spec] of Object.entries(settings.tools?.mcp ?? {})) {
       let url: URL;
       try {
@@ -345,8 +346,9 @@ const LIMIT_KEYS = ["wallMs", "memoryMb", "maxToolCalls"] as const;
 /**
  * The shape of what a tenant may set, checked before it is stored and again before it is used. Every value here is
  * the tenant's: a wrong type that is only met when the tenant is opened fails at start, for every tenant.
+ * `ceiling` is the operator's limits, when asking for more should be refused rather than lowered.
  */
-export function checkSettings(settings: unknown): void {
+export function checkSettings(settings: unknown, ceiling: Limits | null): void {
   const fail = (message: string): never => {
     throw new ByroteError("CONFIG", message);
   };
@@ -361,6 +363,8 @@ export function checkSettings(settings: unknown): void {
     for (const [key, value] of Object.entries(limits)) {
       if (!(LIMIT_KEYS as readonly string[]).includes(key)) fail(`limits: unknown key "${key}"; a tenant can set wallMs, memoryMb and maxToolCalls`);
       if (!whole(value)) fail(`limits.${key} must be a whole number, 1 or more`);
+      const most = ceiling?.[key as keyof Limits];
+      if (most !== undefined && (value as number) > most) fail(`limits.${key} cannot be more than ${most}, the operator's limit`);
     }
   }
   if (tools !== undefined) {

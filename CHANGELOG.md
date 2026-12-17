@@ -27,6 +27,7 @@
 - A tenant's MCP server could fill the server's memory with one answer that never ends, or with a tool list that always has one more page. One answer is cut off at 32 MB and a tool list at 100 pages.
 - `PUT /config` stored values of the wrong type, and one of them (`"idempotent": 5`) stopped the server from starting again, for every tenant. Every field is checked when it is stored and again when the tenant is opened, and a tenant that cannot be opened at start is named in the log while the server starts for the others.
 - A policy pattern that backtracks (`"matches": "^(a+)+$"`) held the server for as long as the match took, which can be hours, and so did a glob with several `*`. A pattern gets 100 ms; past that the call is denied and the reason names the pattern. Globs are matched without a regular expression, and `*` now also matches a line break. The same holds for a `pattern` in a JSON Schema, such as a module's own `inputSchema`: a value is checked for 250 ms at most, and is invalid past that.
+- A tenant could raise its own sandbox limits through `PUT /config`. The operator's `limits` are now the ceiling: a higher value is refused, one already stored is lowered, and a version compiled under higher limits runs under the operator's.
 
 ## 0.2.0, 2026-12-17
 

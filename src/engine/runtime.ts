@@ -1,7 +1,7 @@
 import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
 import { sha256, signature, toJson } from "../canonical.js";
-import { onFailureFor, type Config } from "../config.js";
+import { capLimits, onFailureFor, type Config } from "../config.js";
 import { ByroteError, serializeError, type SerializedError } from "../errors.js";
 import { addCost, totalInput, type LlmProvider } from "../llm/provider.js";
 import { ToolFailure, type ToolTransport } from "../mcp/transport.js";
@@ -18,7 +18,7 @@ export interface RuntimeDeps {
   store: Store;
   engine: DurableEngine;
   transport: ToolTransport;
-  config: Pick<Config, "policy" | "sandbox" | "onFailure">;
+  config: Pick<Config, "policy" | "sandbox" | "onFailure"> & Partial<Pick<Config, "limits">>;
   /** Opened on first use: a workflow without llm() never needs a model. */
   llm: { step(): Promise<LlmProvider>; agent(): Promise<LlmProvider> };
   onLog?(runId: string, parts: Json): void;
@@ -178,7 +178,7 @@ export class Runtime {
         input: run.input,
         now: run.now,
         seed: Number.parseInt(sha256(run.id).slice(0, 8), 16),
-        limits: bundle.envelope.limits,
+        limits: capLimits(this.deps.config.limits, bundle.envelope.limits),
         driver: this.deps.config.sandbox.driver,
         signal: lost.signal,
         onCall: (call) => calls.handle(call),

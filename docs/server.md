@@ -28,6 +28,7 @@ The limits in this table are whole numbers. One that is not, or is 0, stops the 
 
 What a tenant controls is bounded too, so that it costs that tenant and no other:
 
+- **Sandbox limits.** `limits` in the operator's `byrote.config.json` is the ceiling. A tenant can set lower values through `PUT /config`; a higher one is refused with a 422, and a version runs under the ceiling whatever limits it was compiled with.
 - **Config.** Every field of `PUT /config` is checked when it is stored and again when the tenant is opened. A tenant whose stored config is wrong answers 422 until it is repaired with another `PUT /config`; the server starts for the others and names that tenant in the log.
 - **Type-check.** A module is type-checked in a process of its own: 512 MB, 20 s and 256 kB of source at most, four at a time. Past a limit, the module does not compile, and the error says which limit.
 - **MCP servers.** One answer from a tenant's server is cut off at 32 MB, and its list of tools at 100 pages.

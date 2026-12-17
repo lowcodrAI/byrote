@@ -122,7 +122,7 @@ Often you should use one of them.
 | Policy and approval on writes | if you build them | one policy for every call, approval built in | depends on the host | approval nodes you add | you write them |
 | Connectors | whatever it imports | any MCP server | any MCP server | hundreds built in | you write them |
 | Visual editor | no | no | no | yes | no |
-| Maturity | yours to maintain | v0.1 | a technique, several vendors | years in production | years in production, at scale |
+| Maturity | yours to maintain | v0.2 | a technique, several vendors | years in production | years in production, at scale |
 | **Choose it when** | **the task is small, and you will own the code** | **an agent already does the task, and it repeats** | **every request is different** | **people who do not code own the flow** | **you run critical systems at scale** |
 
 [reelier](https://www.npmjs.com/package/@seldonframe/reelier) is the closest relative: it also replays what an agent did. byrote adds a typed module, a durable journal and a policy that covers every call.

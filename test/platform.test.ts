@@ -261,7 +261,7 @@ export default async function run(input: InputOf<typeof inputSchema>, { tools }:
   it("refuses MCP servers on private addresses and anything but a URL", async () => {
     const r = await rig(database);
     const t = `acme-${unique()}`;
-    for (const url of ["http://127.0.0.1:9/mcp", "http://169.254.169.254/latest", "http://10.0.0.8/mcp", "http://[::1]/mcp", "file:///etc/passwd"]) {
+    for (const url of ["http://127.0.0.1:9/mcp", "http://169.254.169.254/latest", "http://10.0.0.8/mcp", "http://[::1]/mcp", "http://[::ffff:127.0.0.1]:9/mcp", "http://[::ffff:a9fe:a9fe]/latest", "http://[fe90::1]/mcp", "file:///etc/passwd"]) {
       const answer = await r.api("PUT", `/v1/tenants/${t}/config`, { tools: { mcp: { x: { url } } } });
       expect(answer.status, url).toBe(422);
     }

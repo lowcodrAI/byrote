@@ -5,6 +5,10 @@
 - Policy: a `not` matcher negates another argument matcher, for example `{ "not": { "matches": "^/srv/reports/" } }`. A missing argument matches nothing, `not` included, so a deny rule on an argument the tool does not require does not fire when the argument is absent. Thanks to @20vaidehiv-lgtm (#7).
 - Releases publish to PyPI from the version tag too, through trusted publishing, when `sdk/python` has a version PyPI does not have yet. The Python SDK is unchanged and stays at 0.2.0.
 
+### Security
+
+- The private-address guard on a tenant's MCP server URL let IPv4-mapped IPv6 through: `http://[::ffff:127.0.0.1]/` reached loopback, because Node writes it `::ffff:7f00:1`. The guard is now built on `net.BlockList`, decodes IPv4 inside IPv6 in its dotted and hex forms, and also refuses all of fe80::/10, NAT64, Teredo, multicast and the reserved IPv4 ranges. An error answer's body from a tenant's server no longer appears in the error the tenant reads.
+
 ## 0.2.0, 2026-12-17
 
 - byrote is now licensed under Apache-2.0. Releases 0.1.x remain under MIT.

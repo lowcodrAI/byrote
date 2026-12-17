@@ -187,7 +187,7 @@ export class Platform {
       // A tenant's MCP servers come from its settings, by URL only. stdio servers stay the operator's.
       mcpServers: {
         ...this.base.mcpServers,
-        ...Object.fromEntries(Object.entries(settings.tools?.mcp ?? {}).map(([name, spec]) => [name, { url: spec.url, ...(this.options.allowPrivateUrls ? {} : { publicOnly: true }) }])),
+        ...Object.fromEntries(Object.entries(settings.tools?.mcp ?? {}).map(([name, spec]) => [name, { url: spec.url, tenant: true, ...(this.options.allowPrivateUrls ? {} : { publicOnly: true }) }])),
       },
     };
     const slots = this.perTenant.get(id) ?? new Slots((this.options.concurrency ?? DEFAULT_CONCURRENCY).perTenant);

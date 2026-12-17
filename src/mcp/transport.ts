@@ -130,6 +130,8 @@ export async function connectServers(config: Pick<Config, "mcpServers" | "effect
  * address it connects to, so a name that resolved to a public address when the config was saved cannot rebind later.
  */
 export const publicFetch = addressGuardedFetch(isPrivate);
+/** For a tenant's server when the operator allows private addresses: no address refused, error bodies still dropped. */
+const anyAddressFetch = addressGuardedFetch(() => false);
 
 /** `refuse` decides which addresses may not be reached; tests pass their own. */
 export function addressGuardedFetch(refuse: (address: string) => boolean) {
@@ -158,6 +160,12 @@ export function addressGuardedFetch(refuse: (address: string) => boolean) {
       const out = new Headers();
       for (const [key, value] of Object.entries(response.headers)) if (value !== undefined) out.set(key, Array.isArray(value) ? value.join(", ") : value);
       const status = response.statusCode ?? 502;
+      // An error body from a tenant's server ends up in error text the tenant reads; it is not passed on,
+      // so the guard cannot be turned into a way to read what a server answers. The status is kept.
+      if (status >= 400) {
+        response.resume();
+        return resolve(new Response(null, { status, headers: out }));
+      }
       resolve(new Response(status === 204 || status === 304 ? null : (Readable.toWeb(response) as ReadableStream), { status, headers: out }));
     });
     request.on("error", reject);
@@ -176,7 +184,7 @@ export function effectOf(name: string, readOnlyHint: boolean | undefined, overri
 
 function openTransport(server: string, spec: McpServerConfig, root: string) {
   if (spec.url) {
-    return new StreamableHTTPClientTransport(new URL(spec.url), { requestInit: { headers: spec.headers ?? {} }, ...(spec.publicOnly ? { fetch: publicFetch } : {}) });
+    return new StreamableHTTPClientTransport(new URL(spec.url), { requestInit: { headers: spec.headers ?? {} }, ...(spec.publicOnly ? { fetch: publicFetch } : spec.tenant ? { fetch: anyAddressFetch } : {}) });
   }
   if (!spec.command) throw new ByroteError("CONFIG", `MCP server "${server}" needs a command or a url`);
   return new StdioClientTransport({

@@ -1,6 +1,6 @@
 [project]
 name = "byrote"
-version = "0.2.0"
+version = "0.2.1"
 description = "Add recurring tasks to an agent platform: the byrote v1 protocol client, signatures and callback handler."
 readme = "README.md"
 requires-python = ">=3.10"

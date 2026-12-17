@@ -18,7 +18,7 @@ export { localEngine } from "./engine/sqlite.js";
 export { runSandboxed, assertSandbox } from "./sandbox/host.js";
 export { Store } from "./store.js";
 export { Worker, type WorkerEvent } from "./triggers/worker.js";
-export { sign, checkSignature } from "./triggers/webhook.js";
+export { sign, signHook, checkSignature } from "./triggers/webhook.js";
 export { receipt, timeline, type Receipt, type TimelineEntry } from "./report/report.js";
 export type { AgentEvent, AgentRequest, AgentResult, Completion, CompletionRequest, LlmProvider } from "./llm/provider.js";
 export type * from "./types.js";

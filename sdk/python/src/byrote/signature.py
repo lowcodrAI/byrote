@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import time
 from typing import Iterable, Optional, Union
 
@@ -19,6 +20,24 @@ def sign(secret: str, body: Union[bytes, str], now: Optional[float] = None) -> s
     t = int(now if now is not None else time.time())
     digest = hmac.new(secret.encode(), f"{t}.".encode() + raw, hashlib.sha256).hexdigest()
     return f"t={t},v1={digest}"
+
+
+def sign_hook(
+    secret: str,
+    tenant: str,
+    workflow: str,
+    body: Union[bytes, str],
+    delivery: Optional[str] = None,
+    now: Optional[float] = None,
+) -> str:
+    """The Byrote-Signature for one delivery to `POST /v1/hooks/{tenant}/{workflow}`.
+
+    The tenant, the workflow and the delivery id are signed with the body, so the signature is good for that hook only.
+    Send the same `delivery` as the Byrote-Delivery header; a retry with the same id starts no second run.
+    """
+    raw = body.encode() if isinstance(body, str) else body
+    scope = json.dumps([tenant, workflow, delivery or ""], separators=(",", ":"), ensure_ascii=False)
+    return sign(secret, scope.encode() + b"." + raw, now)
 
 
 def verify_signature(

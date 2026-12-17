@@ -3,11 +3,12 @@
 ## 0.2.1, 2026-12-17
 
 - Policy: a `not` matcher negates another argument matcher, for example `{ "not": { "matches": "^/srv/reports/" } }`. A missing argument matches nothing, `not` included, so a deny rule on an argument the tool does not require does not fire when the argument is absent. Thanks to @20vaidehiv-lgtm (#7).
-- Releases publish to PyPI from the version tag too, through trusted publishing, when `sdk/python` has a version PyPI does not have yet. The Python SDK is unchanged and stays at 0.2.0.
+- Releases publish to PyPI from the version tag too, through trusted publishing, when `sdk/python` has a version PyPI does not have yet. The Python SDK moves to 0.2.1 for `sign_hook()`.
 
 ### Security
 
 - A tenant's module could stop the whole server: a result JSON cannot hold, such as a function, or a message forged through `Object.prototype.toJSON`, threw outside any catch on both isolated-vm and QuickJS. Every message from the sandbox is now checked field by field and parsed under a catch; a bad one fails that run with `SCRIPT_ERROR`, and nothing else.
+- A signed webhook delivery to `POST /v1/hooks/{tenant}/{workflow}` could be replayed: the unsigned `Byrote-Delivery` header chose the dedupe key, so a new value started a new run, and the signature covered only the body, so one tenant's delivery was accepted on another tenant's hook or another workflow. The signature now covers the tenant, the workflow and the delivery id (`signHook()` in `byrote`, `sign_hook()` in the Python SDK, which moves to 0.2.1), and a delivery is deduped on what was signed. A platform that signs hooks with `sign(secret, body)` must switch to `signHook`: those deliveries are now refused.
 
 ## 0.2.0, 2026-12-17
 

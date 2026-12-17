@@ -4,6 +4,7 @@
 
 - Policy: a `not` matcher negates another argument matcher, for example `{ "not": { "matches": "^/srv/reports/" } }`. A missing argument matches nothing, `not` included, so a deny rule on an argument the tool does not require does not fire when the argument is absent. Thanks to @20vaidehiv-lgtm (#7).
 - Releases publish to PyPI from the version tag too, through trusted publishing, when `sdk/python` has a version PyPI does not have yet. The Python SDK is unchanged and stays at 0.2.0.
+- `byrote server` names, at every start, each secret that still holds a `change-me` example value: the API key, the approver key, the callback secrets and the database password. It used to check the API key only, and `.env.example` and the platform guide said two values needed changing, where there are three.
 
 ### Security
 

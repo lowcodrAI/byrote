@@ -9,7 +9,7 @@ git clone https://github.com/lowcodrAI/byrote && cd byrote
 cp .env.example .env && docker compose up
 ```
 
-That starts `byrote server` and Postgres 17. The server listens on `localhost:8321`. Change the two values marked `change-me` in `.env` before it listens anywhere else: the server warns until you do.
+That starts `byrote server` and Postgres 17. The server listens on `localhost:8321`. Change the three values marked `change-me` in `.env` (`BYROTE_API_KEY`, `POSTGRES_PASSWORD` and `BYROTE_CALLBACK_SECRETS`) before it listens anywhere else: the server names each one it still finds, at every start.
 
 Without Docker, Node 22 and SQLite are enough:
 

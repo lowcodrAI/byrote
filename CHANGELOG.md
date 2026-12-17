@@ -15,6 +15,7 @@
 - `byrote --help | head` ends quietly instead of printing an `EPIPE` trace. Docs: the README links the server, platform and protocol docs from fig. 07, the platform guide says `pip install byrote` and reproduces its timings from the `v0.2.0` tag, and the link to importing a past session works on GitHub.
 
 - Releases: every action in the release workflow is pinned to a commit. The package is built and tested in a job that holds no token; the jobs that publish to npm and PyPI download that artifact and run nothing from the repository, and no job has more than the one permission it needs.
+- Fixed: a project whose runtime could not start, because a tool server or the database was down, kept that failure for as long as the process lived: every later run, resume and trigger of that tenant got the same error until a restart. The next call now starts it again.
 ### Security
 
 - A tenant's module could stop the whole server: a result JSON cannot hold, such as a function, or a message forged through `Object.prototype.toJSON`, threw outside any catch on both isolated-vm and QuickJS. Every message from the sandbox is now checked field by field and parsed under a catch; a bad one fails that run with `SCRIPT_ERROR`, and nothing else.

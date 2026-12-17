@@ -64,7 +64,7 @@ export class Byrote {
   }
 
   runtime(): Promise<Runtime> {
-    return (this.live ??= (async () => {
+    const live = (this.live ??= (async () => {
       // Fail at boot, not halfway through a run, if nothing can isolate the script.
       await assertSandbox(this.config.sandbox.driver);
       const runtime = new Runtime({
@@ -78,6 +78,12 @@ export class Byrote {
       await runtime.launch();
       return runtime;
     })());
+    // A start that failed is tried again on the next call, not remembered as broken: what it waited for, a tool
+    // server or the database, may be back. Only the attempt that failed is forgotten, not one that replaced it.
+    live.catch(() => {
+      if (this.live === live) this.live = null;
+    });
+    return live;
   }
 
   async record(options: { name: string; task: string; confirm: Confirm } & Pick<Parameters<typeof record>[0], "onEvent" | "onCall">): Promise<Trace> {

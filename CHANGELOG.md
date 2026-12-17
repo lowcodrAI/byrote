@@ -8,6 +8,7 @@
 ### Security
 
 - A tenant's module could stop the whole server: a result JSON cannot hold, such as a function, or a message forged through `Object.prototype.toJSON`, threw outside any catch on both isolated-vm and QuickJS. Every message from the sandbox is now checked field by field and parsed under a catch; a bad one fails that run with `SCRIPT_ERROR`, and nothing else.
+- With `BYROTE_APPROVER_KEY` set, sending a code-first draft answered 403 to both keys, and the approver key could reach a tenant named `approvals`, its config and its deletion included, because it was checked against a pattern over the path. Each route now says whether the approver key may call it: it reads and decides approvals, reads, sends and refuses drafts, and follows their jobs, and nothing else.
 
 ## 0.2.0, 2026-12-17
 

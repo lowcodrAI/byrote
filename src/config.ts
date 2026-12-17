@@ -13,6 +13,8 @@ export interface McpServerConfig {
   headers?: Record<string, string>;
   /** Connect only to public addresses, checked on every connection: a tenant set this URL, not the operator. */
   publicOnly?: boolean;
+  /** A tenant's server, set by the platform: the bodies of its error answers never reach the tenant. */
+  tenant?: boolean;
 }
 
 export interface LlmConfig {

@@ -8,6 +8,7 @@
 ### Security
 
 - A tenant's module could stop the whole server: a result JSON cannot hold, such as a function, or a message forged through `Object.prototype.toJSON`, threw outside any catch on both isolated-vm and QuickJS. Every message from the sandbox is now checked field by field and parsed under a catch; a bad one fails that run with `SCRIPT_ERROR`, and nothing else.
+- The private-address guard on a tenant's MCP server URL let IPv4-mapped IPv6 through: `http://[::ffff:127.0.0.1]/` reached loopback, because Node writes it `::ffff:7f00:1`. The guard is now built on `net.BlockList`, decodes IPv4 inside IPv6 in its dotted and hex forms, and also refuses all of fe80::/10, NAT64, Teredo, multicast and the reserved IPv4 ranges. An error answer's body from a tenant's server no longer appears in the error the tenant reads.
 - A signed webhook delivery to `POST /v1/hooks/{tenant}/{workflow}` could be replayed: the unsigned `Byrote-Delivery` header chose the dedupe key, so a new value started a new run, and the signature covered only the body, so one tenant's delivery was accepted on another tenant's hook or another workflow. The signature now covers the tenant, the workflow and the delivery id (`signHook()` in `byrote`, `sign_hook()` in the Python SDK, which moves to 0.2.1), and a delivery is deduped on what was signed. A platform that signs hooks with `sign(secret, body)` must switch to `signHook`: those deliveries are now refused.
 
 ## 0.2.0, 2026-12-17

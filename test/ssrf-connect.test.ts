@@ -16,6 +16,8 @@ it("a tenant's MCP URL is checked where the socket connects, so a name cannot re
     await expect(publicFetch(`http://localhost:${port}/`)).rejects.toThrow(/private address/);
     await expect(publicFetch(`http://127.0.0.1:${port}/`)).rejects.toThrow(/private address/);
     await expect(publicFetch(`http://[::1]:${port}/`)).rejects.toThrow(/private address/);
+    await expect(publicFetch(`http://[::ffff:127.0.0.1]:${port}/`)).rejects.toThrow(/private address/);
+    await expect(publicFetch(`http://[::ffff:7f00:1]:${port}/`)).rejects.toThrow(/private address/);
     const open = addressGuardedFetch(() => false);
     expect(await (await open(`http://localhost:${port}/`)).text()).toBe("reached");
   } finally {
@@ -32,4 +34,17 @@ it("the guarded fetch carries a whole MCP session, streaming included", async ()
   expect(await client.callTool({ name: "shop__list", arguments: {} })).toMatchObject({ content: [{ text: '{"tool":"shop.list"}' }] });
   await client.close();
   await endpoint.close();
+});
+
+it("does not pass on the body of an error, so a tenant cannot read what a server answers through error text", async () => {
+  const server = createServer((_, response) => response.writeHead(404).end("INTERNAL-SECRET-BODY"));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    const answer = await addressGuardedFetch(() => false)(`http://127.0.0.1:${port}/`);
+    expect(answer.status).toBe(404);
+    expect(await answer.text()).toBe("");
+  } finally {
+    server.close();
+  }
 });

@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.2.0, not released yet
+## 0.2.1, 2026-12-17
+
+- Policy: a `not` matcher negates another argument matcher, for example `{ "not": { "matches": "^/srv/reports/" } }`. A missing argument matches nothing, `not` included, so a deny rule on an argument the tool does not require does not fire when the argument is absent. Thanks to @20vaidehiv-lgtm (#7).
+- Releases publish to PyPI from the version tag too, through trusted publishing, when `sdk/python` has a version PyPI does not have yet. The Python SDK is unchanged and stays at 0.2.0.
+
+## 0.2.0, 2026-12-17
 
 - byrote is now licensed under Apache-2.0. Releases 0.1.x remain under MIT.
 - `byrote server`: one process serves every tenant of an agent platform over HTTP, the v1 protocol in `protocol/v1/`. It starts with only `BYROTE_API_KEY` set, on SQLite, or on Postgres with `BYROTE_DATABASE_URL`.
@@ -27,11 +32,11 @@
 - A workflow compiles from several recordings: record the task again, or name several, and the module has to reproduce each. Verification replays every recording and counts the paths they cover. A recording joins the workflow only once its version passes. `byrote recordings` lists them; the server has `GET /workflows/{name}/recordings` and `trace_ids` on compile.
 - A repair keeps the failed run as one of the workflow's recordings, so every later version must get through it. A run the fallback agent finished brings the agent's writes as the expected result.
 
-## 0.1.1, not released yet
+## 0.1.1, 2026-12-17
 
 - Fixed: on Postgres, a process starting up could deadlock with a worker writing to the same database and exit with "deadlock detected". Opening a database now reads its schema version and changes nothing when it is current. When it is behind, one process migrates it while the others wait, and a migration that still deadlocks with a writer is retried once.
 
-## 0.1.0, not released yet
+## 0.1.0, 2026-12-17
 
 The first version.
 

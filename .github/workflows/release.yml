@@ -1,4 +1,4 @@
-# Publishes when a version tag is pushed. npm trusts this workflow directly (trusted publishing), so there is no token.
+# Publishes when a version tag is pushed. npm and PyPI trust this workflow directly (trusted publishing), so there is no token.
 name: release
 on:
   push: { tags: ["v*"] }
@@ -19,3 +19,25 @@ jobs:
       - run: npm publish --provenance --access public
       - run: gh release create "$GITHUB_REF_NAME" --generate-notes
         env: { GH_TOKEN: "${{ github.token }}" }
+
+  pypi:
+    runs-on: ubuntu-latest
+    environment: pypi
+    steps:
+      - uses: actions/checkout@v7
+      # The Python SDK keeps its own version: a tag that changes only the TypeScript side leaves PyPI alone.
+      - name: Is this version new on PyPI
+        id: new
+        working-directory: sdk/python
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          if curl -fsS -o /dev/null "https://pypi.org/pypi/byrote/$v/json"; then
+            echo "byrote $v is already on PyPI"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.new.outputs.publish == 'true'
+        run: pipx install uv && cd sdk/python && uv build
+      - if: steps.new.outputs.publish == 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with: { packages-dir: sdk/python/dist }

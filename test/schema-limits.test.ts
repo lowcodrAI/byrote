@@ -112,3 +112,14 @@ describe("a schema that costs too much to prepare", () => {
     }
   });
 });
+
+describe("a pattern too large for the regular expression engine", () => {
+  it("is a reason, not a throw, though it fits every limit", () => {
+    // V8 builds a pattern on first use and only then finds it too large: no limit above sees it.
+    const schema: JsonSchema = { type: "string", pattern: "(a{250}){250}".padEnd(60_000, "x") };
+    expect(schemaProblem(schema)).toBeNull();
+    const verdict = validate(schema, "a");
+    expect(verdict).toMatch(/^value could not be checked: its schema cannot be run: /);
+    expect(verdict!.length).toBeLessThan(400);
+  });
+});

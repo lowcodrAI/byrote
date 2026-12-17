@@ -140,7 +140,8 @@ export function validate(schema: JsonSchema, value: unknown): string | null {
   try {
     return timed(CHECK_MS, () => run(value)) ? null : explain(check.errors ?? []);
   } catch (error) {
-    if (!(error instanceof OutOfTime)) throw error;
+    // V8 builds a pattern's RegExp on first use: one within every limit can still be too large for it, and throw here.
+    if (!(error instanceof OutOfTime)) return `${UNCHECKED}: its schema cannot be run: ${String((error as Error)?.message).slice(0, 300)}`;
     tooSlow.add(schema);
     return slow;
   }

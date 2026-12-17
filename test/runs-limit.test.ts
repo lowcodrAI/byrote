@@ -26,4 +26,13 @@ describe.each(DATABASES)("GET /runs?limit= on %s", (database) => {
       expect(refused.body, JSON.stringify(bad)).toMatchObject({ status: 400, code: "INPUT_INVALID", detail: expect.stringContaining("limit must be a whole number") });
     }
   });
+
+  it("answers 400 to a path that is not valid percent-encoding", async () => {
+    const r = await rig(database);
+    const t = `acme-${unique()}`;
+    expect((await r.api("PUT", `/v1/tenants/${t}/config`, {})).status).toBe(200);
+    const refused = await r.api("GET", `/v1/tenants/${t}/runs/%ff`);
+    expect(refused.status).toBe(400);
+    expect(refused.body).toMatchObject({ status: 400, code: "INPUT_INVALID", detail: "the path is not valid percent-encoding" });
+  });
 });

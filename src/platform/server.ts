@@ -422,7 +422,12 @@ async function handle(platform: Platform, routes: Route[], options: ServerOption
       if (matches.length) return reply(res, 405, problem(405, "STATE", `${method} is not allowed here`));
       return reply(res, 404, problem(404, "NOT_FOUND", `no route ${url.pathname}`));
     }
-    const params = Object.fromEntries(Object.entries(url.pathname.match(found[1])!.groups ?? {}).map(([key, value]) => [key, decodeURIComponent(value)]));
+    let params: Record<string, string>;
+    try {
+      params = Object.fromEntries(Object.entries(url.pathname.match(found[1])!.groups ?? {}).map(([key, value]) => [key, decodeURIComponent(value)]));
+    } catch {
+      return reply(res, 400, problem(400, "INPUT_INVALID", "the path is not valid percent-encoding"));
+    }
     if (url.pathname.startsWith("/v1/hooks/")) {
       // A webhook trigger has no bearer key: it is signed like a callback, with the platform's secret.
       const raw = await readRaw(req, options.maxBodyBytes ?? MiB);

@@ -1,30 +1,58 @@
 # Publishes when a version tag is pushed. npm and PyPI trust this workflow directly (trusted publishing), so there is no token.
+#
+# What is published is built and tested in jobs that hold no token and cannot ask for one. The jobs that can ask for
+# one run no code from this repository or from its dependencies: they download what was built and hand it to the registry.
+# Every action is pinned to a commit, since a tag can be moved to other code.
 name: release
 on:
   push: { tags: ["v*"] }
-permissions: { contents: write, id-token: write }
+permissions: {}
 
 jobs:
-  npm:
+  build-npm:
     runs-on: ubuntu-latest
-    environment: npm
+    permissions: { contents: read }
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with: { node-version: 24, registry-url: "https://registry.npmjs.org" }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
       - run: npm ci
       - name: The tag matches package.json
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - run: npm run typecheck && npm test
-      - run: npm publish --provenance --access public
-      - run: gh release create "$GITHUB_REF_NAME" --generate-notes
+      - run: npm pack --pack-destination "$RUNNER_TEMP/npm"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: npm, path: "${{ runner.temp }}/npm/*.tgz", if-no-files-found: error }
+
+  npm:
+    needs: build-npm
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions: { id-token: write }
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24, registry-url: "https://registry.npmjs.org" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: npm, path: package }
+      # A tarball, not a folder: npm runs no script of the package when it publishes one.
+      - run: npm publish package/byrote-*.tgz --provenance --access public
+
+  github-release:
+    needs: npm
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes
         env: { GH_TOKEN: "${{ github.token }}" }
 
-  pypi:
+  build-pypi:
     runs-on: ubuntu-latest
-    environment: pypi
+    permissions: { contents: read }
+    outputs: { publish: "${{ steps.new.outputs.publish }}" }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       # The Python SDK keeps its own version: a tag that changes only the TypeScript side leaves PyPI alone.
       - name: Is this version new on PyPI
         id: new
@@ -37,7 +65,27 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
       - if: steps.new.outputs.publish == 'true'
-        run: pipx install uv && cd sdk/python && uv build
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      # The SDK's tests run against the server, so it is built first.
       - if: steps.new.outputs.publish == 'true'
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with: { packages-dir: sdk/python/dist }
+        run: npm ci && npm run build
+      - if: steps.new.outputs.publish == 'true'
+        working-directory: sdk/python
+        run: pipx install uv && uv run pytest -q && uv build
+      - if: steps.new.outputs.publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: pypi, path: sdk/python/dist/, if-no-files-found: error }
+
+  pypi:
+    needs: build-pypi
+    if: needs.build-pypi.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    # contents is not granted at all: this job checks nothing out.
+    permissions: { id-token: write }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: pypi, path: dist }
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with: { packages-dir: dist }

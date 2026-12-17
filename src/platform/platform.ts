@@ -198,7 +198,8 @@ export class Platform {
       store,
       ...(this.options.provider ? { provider: this.options.provider } : {}),
       tools: () => this.toolsFor(id, config, settings),
-      gate: (fn) => this.total.run(() => slots.run(fn)),
+      // The tenant's own slot first: a run waiting behind its tenant's limit must not hold a slot of the total.
+      gate: (fn) => slots.run(() => this.total.run(fn)),
       providers: (role) => ((settings.llm ?? this.options.llm) === "callback"
         ? callbackProvider({ callback: () => this.callback(), tenant: id, purpose: role === "compile" ? "compile" : role === "agent" ? "agent" : "step" })
         : null),

@@ -47,7 +47,7 @@ export class SimPlatform {
   /** Envelopes byrote sent that do not match protocol/v1/schemas. A test expects none. */
   readonly violations: string[] = [];
   /** Answers one call before it runs: return a reply to send instead, or a promise that never settles to stall. */
-  intercept: (call: SimCall) => Json | Promise<Json> | undefined = () => undefined;
+  intercept: (call: SimCall) => Json | Promise<Json | undefined> | undefined = () => undefined;
   /** Answers one model turn instead of the stand-in below, when it returns something. */
   answer: (envelope: Record<string, Json>) => Json | undefined = () => undefined;
   private readonly applied = new Map<string, Json>();

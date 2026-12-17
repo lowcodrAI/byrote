@@ -258,6 +258,35 @@ export default async function run(input: InputOf<typeof inputSchema>, { tools }:
     expect(r.sim.violations).toEqual([]);
   });
 
+  it("a tenant at its limit does not hold the shared slots: another tenant's run is not delayed", async () => {
+    const r = await rig(database, { concurrency: { perTenant: 1, total: 2 } });
+    const [a, b] = [`acme-${unique()}`, `globex-${unique()}`];
+    await onboard(r, a);
+    await onboard(r, b);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let blocked = 0;
+    r.sim.intercept = async (call) => {
+      if (call.tenant !== a) return undefined;
+      blocked++;
+      await held;
+      return undefined;
+    };
+    try {
+      const started = [];
+      for (let i = 0; i < 3; i++) started.push(await r.api("POST", `/v1/tenants/${a}/workflows/contacts-to-sheet/runs`, {}));
+      expect(started.map((s) => s.status)).toEqual([201, 201, 201]);
+      await r.until(async () => blocked, (n) => n > 0, "tenant a's first run to hold its slot");
+      const begun = Date.now();
+      expect((await runToEnd(r, b)).status).toBe("completed");
+      expect(Date.now() - begun).toBeLessThan(10_000);
+      expect(blocked).toBe(1);
+    } finally {
+      release();
+      r.sim.intercept = () => undefined;
+    }
+  });
+
   it("refuses MCP servers on private addresses and anything but a URL", async () => {
     const r = await rig(database);
     const t = `acme-${unique()}`;

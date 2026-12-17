@@ -16,6 +16,28 @@ describe.each(["isolated-vm", "quickjs"] as const)("the %s sandbox", (driver) =>
 
   it("loads", async () => expect(await assertSandbox(driver)).toBe(driver));
 
+  // A module is a tenant's code: whatever it returns or forges, its own run fails and the process stays up.
+  it("fails the run, and only the run, when a module returns what JSON cannot hold", async () => {
+    await expect(run(`return () => 1;`)).rejects.toMatchObject({ code: "SCRIPT_ERROR" });
+    await expect(run(`return undefined;`)).resolves.toBeNull();
+  });
+
+  it.each([
+    ["a done with no result", `{ t: "done" }`],
+    ["a fail with no error", `{ t: "fail" }`],
+    ["a fail whose error is not an object", `{ t: "fail", error: "x" }`],
+    ["a call whose id is not a number", `{ t: "call", id: "x", kind: "tool", name: "a.b", json: "{}" }`],
+    ["a call whose arguments are not JSON", `{ t: "call", id: 1, kind: "tool", name: "a.b", json: "{" }`],
+    ["a call of an unknown kind", `{ t: "call", id: 1, kind: "shell", name: "a.b", json: "{}" }`],
+    ["a log that is not JSON", `{ t: "log", json: "{" }`],
+    ["a driver of its own", `{ t: "ready", driver: "none" }`],
+    ["a message type of its own", `{ t: "exit" }`],
+  ])("fails the run when the module forges %s", async (_name, forged) => {
+    const calls: BridgeCall[] = [];
+    const body = `Object.prototype.toJSON = function () { return ${forged}; }; await tools.a.b({}); return 1;`;
+    await expect(run(body, { onCall: async (call) => (calls.push(call), null) })).rejects.toMatchObject({ code: "SCRIPT_ERROR" });
+  });
+
   it("has no host globals", async () => {
     const names = ["process", "require", "module", "Buffer", "fetch", "setTimeout", "setImmediate", "queueMicrotask", "XMLHttpRequest", "Intl", "__send", "__env", "__run", "ivm", "global"];
     expect(await run(`return ${JSON.stringify(names)}.filter((name) => typeof globalThis[name] !== "undefined");`)).toEqual([]);

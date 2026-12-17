@@ -25,7 +25,16 @@ async function start(message: StartMessage): Promise<void> {
     emit({ t: "unavailable", message: (error as Error).message });
     return;
   }
-  await isolate.start(assemble(message.js, message.input, message.now, message.seed), (json) => emit(JSON.parse(json) as ChildMessage));
+  await isolate.start(assemble(message.js, message.input, message.now, message.seed), (json) => {
+    // The script shapes this string. What is not JSON is the script's failure, not the child's; the host checks the rest.
+    let message: ChildMessage;
+    try {
+      message = JSON.parse(json) as ChildMessage;
+    } catch {
+      return fail(new Error("the script sent a malformed message"));
+    }
+    emit(message);
+  });
 }
 
 process.on("message", (message: HostMessage) => {

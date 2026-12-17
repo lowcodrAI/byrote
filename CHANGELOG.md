@@ -7,6 +7,7 @@
 
 ### Security
 
+- A tenant's module could stop the whole server: a result JSON cannot hold, such as a function, or a message forged through `Object.prototype.toJSON`, threw outside any catch on both isolated-vm and QuickJS. Every message from the sandbox is now checked field by field and parsed under a catch; a bad one fails that run with `SCRIPT_ERROR`, and nothing else.
 - A policy rule with a misspelled or missing effect (`"Deny"`, `"block"`, none) let the call through with a permit. Any effect but exactly `allow` or `ask` now counts as `deny`, and a policy is checked when `byrote.config.json` loads and on `PUT /config`: an unknown effect, rule key or matcher key is an error that names the rule. A config file or tenant policy that relied on a misspelling now fails to load, on purpose.
 
 ## 0.2.0, 2026-12-17

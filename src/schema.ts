@@ -27,6 +27,8 @@ export interface SchemaLimits {
   chars: number;
 }
 
+/** A second bound, for a shape nobody measured: a schema within the limits that still takes this long is given up on. */
+const PREPARE_MS = 250;
 const PATTERN_MS = 250;
 const UNCHECKED = "value could not be checked";
 
@@ -72,10 +74,11 @@ export function schemaProblem(schema: unknown, limits: SchemaLimits = SCHEMA_LIM
   return walk(schema, 0);
 }
 
-// ajv's optimizer is for code compiled once and run for as long as a process lives. A schema here is compiled for
-// a run, and without the optimizer that takes between a half and a quarter of the time.
-const ajv = new Ajv2020({ ...OPTIONS, code: { optimize: false } });
-addFormats(ajv);
+// Says whether a schema is a schema, and compiles none of them. Each schema is compiled by an instance of its
+// own: a compile is cut off when it takes too long, and an instance cut off in the middle is not one to use again.
+// An instance also keeps every schema it compiles for as long as it lives, and a server compiles new ones for each run.
+const meta = new Ajv2020(OPTIONS);
+addFormats(meta);
 
 /** A schema's check, or the reason it has none. Kept with the schema: a refusal costs a walk once, not each time. */
 const prepared = new WeakMap<JsonSchema, ValidateFunction | string>();
@@ -95,12 +98,28 @@ function prepare(schema: JsonSchema): ValidateFunction | string {
   const problem = schemaProblem(schema);
   if (problem) return `${UNCHECKED}: its schema ${problem}`;
   const { $schema: _dialect, $id: _id, ...rest } = schema;
-  patterned.set(schema, hasPattern(rest));
-  return ajv.compile(rest);
+  try {
+    if (!meta.validateSchema(rest)) return `${UNCHECKED}: its schema is not a JSON Schema: ${meta.errorsText(meta.errors, { dataVar: "schema" }).slice(0, 300)}`;
+    const check = timed(PREPARE_MS, () => {
+      // ajv's optimizer is for code compiled once and run for as long as a process lives. A schema here is
+      // compiled for a run, and without the optimizer that takes between a half and a quarter of the time.
+      const ajv = new Ajv2020({ ...OPTIONS, validateSchema: false, code: { optimize: false } });
+      addFormats(ajv);
+      return ajv.compile(rest);
+    });
+    patterned.set(schema, hasPattern(rest));
+    return check;
+  } catch (error) {
+    if (error instanceof OutOfTime) return `${UNCHECKED}: its schema takes longer than ${PREPARE_MS} ms to prepare`;
+    // A reference to nowhere, a type that is no type: the compiler threw, and its caller would have had to catch it.
+    return `${UNCHECKED}: its schema cannot be used: ${String((error as Error).message).slice(0, 300)}`;
+  }
 }
 
-/** Null when valid, else a readable reason. Fills in defaults on `value`. */
+/** Null when valid, else a readable reason. Fills in defaults on `value`. It does not throw, whatever the schema. */
 export function validate(schema: JsonSchema, value: unknown): string | null {
+  if ((schema as unknown) === true) return null;
+  if (typeof schema !== "object" || schema === null || Array.isArray(schema)) return `${UNCHECKED}: ${schema == null ? "it has no schema" : "its schema is not a JSON Schema: it is not an object"}`;
   let check = prepared.get(schema);
   if (check === undefined) {
     check = prepare(schema);

@@ -156,35 +156,75 @@ function explain(errors: ErrorObject[]): string {
 const typeOf = (value: Json): string =>
   value === null ? "null" : Array.isArray(value) ? "array" : typeof value === "number" ? "number" : typeof value;
 
+/** How many levels of a sample are read. Below them the shape is left open: `{}` takes anything. */
+const INFER_LEVELS = 16;
+
 /**
  * The shape shared by every recorded sample: a key is required only if it was always there.
  * This is what "the tool still returns what the script was built on" means.
  */
 export function inferSchema(samples: Json[]): JsonSchema {
-  const kinds = [...new Set(samples.map(typeOf))].sort();
-  if (kinds.length === 0) return {};
+  // Each field takes a key and a schema, so a schema holds half as many fields as it holds keys and values.
+  const whole = infer(samples, INFER_LEVELS, { fields: SCHEMA_LIMITS.entries / 2 });
+  // A schema too large to check would refuse every value, and the samples are a tool's: whatever it returned.
+  // A schema that says less still takes every sample, so the deepest levels are let go until the rest can be checked.
+  for (let levels = INFER_LEVELS; ; levels = Math.floor(levels / 2)) {
+    const schema = levels === INFER_LEVELS ? whole : shallow(whole, levels);
+    if (!schemaProblem(schema)) return schema;
+  }
+}
+
+function infer(samples: Json[], levels: number, room: { fields: number }): JsonSchema {
+  if (levels === 0) return {};
+  const byKind = new Map<string, Json[]>();
+  for (const sample of samples) gather(byKind, typeOf(sample), sample);
+  const kinds = [...byKind.keys()].sort();
+  // No sample, or a field only ever seen as null, says nothing about a type.
+  if (kinds.length === 0 || (kinds.length === 1 && kinds[0] === "null")) return {};
   const variants = kinds.map((kind): JsonSchema => {
-    const matching = samples.filter((sample) => typeOf(sample) === kind);
+    const matching = byKind.get(kind)!;
     if (kind === "array") {
       const items = (matching as Json[][]).flat();
       // Rows of cells, as in a spreadsheet: a header row says nothing about the rows to come.
       if (tabular(matching as Json[][])) return { type: "array", items: { type: "array", items: { type: ["string", "number", "boolean", "null"] } } };
-      return items.length ? { type: "array", items: inferSchema(items) } : { type: "array" };
+      return items.length ? { type: "array", items: infer(items, levels - 1, room) } : { type: "array" };
     }
     if (kind === "object") {
-      const objects = matching as { [key: string]: Json }[];
-      const keys = [...new Set(objects.flatMap((o) => Object.keys(o)))];
+      // One pass over the objects, whatever the number of keys: a pass for each key took four seconds on a
+      // quarter of a megabyte in which every object had a key of its own.
+      const seen = new Map<string, Json[]>();
+      for (const object of matching as { [key: string]: Json }[]) {
+        for (const key of Object.keys(object)) gather(seen, key, object[key]!);
+        // More fields than a schema has room left for. They are not read: no schema that lists them could be
+        // checked. Most often this is a dictionary, whose keys say nothing about the next one it will carry.
+        if (seen.size > room.fields) return { type: "object" };
+      }
+      room.fields -= seen.size;
       return {
         type: "object",
-        properties: Object.fromEntries(keys.map((key) => [key, inferSchema(objects.filter((o) => key in o).map((o) => o[key]!))])),
-        required: keys.filter((key) => objects.every((o) => key in o)),
+        properties: Object.fromEntries([...seen].map(([key, values]) => [key, infer(values, levels - 1, room)])),
+        required: [...seen].filter(([, values]) => values.length === matching.length).map(([key]) => key),
       };
     }
     return { type: kind };
   });
-  // A field only ever seen as null says nothing about its type.
-  if (kinds.length === 1 && kinds[0] === "null") return {};
   return variants.length === 1 ? variants[0]! : { anyOf: variants };
+}
+
+function gather<T>(groups: Map<string, T[]>, key: string, value: T): void {
+  const group = groups.get(key);
+  if (group) group.push(value);
+  else groups.set(key, [value]);
+}
+
+/** An inferred schema with everything below `levels` left open. */
+function shallow(schema: JsonSchema, levels: number): JsonSchema {
+  if (levels === 0) return {};
+  if (Array.isArray(schema.anyOf)) return { anyOf: (schema.anyOf as JsonSchema[]).map((variant) => shallow(variant, levels)) };
+  const below = (child: unknown): JsonSchema => shallow(child as JsonSchema, levels - 1);
+  if (schema.items) return { ...schema, items: below(schema.items) };
+  if (schema.properties) return { ...schema, properties: Object.fromEntries(Object.entries(schema.properties).map(([key, child]) => [key, below(child)])) };
+  return schema;
 }
 
 const tabular = (samples: Json[][]): boolean => {

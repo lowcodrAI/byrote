@@ -6,6 +6,7 @@
 - Fixed: right after an approval was decided, `byrote approve` could report the run as still waiting, because the engine had not picked it up yet. Waiting for a run now treats a waiting run with nothing pending as one that is about to go on.
 - Fixed: a tenant with more runs than its limit held slots of the server-wide limit while it waited for its own, so one busy tenant could delay every other. A run now takes its tenant's slot before a shared one.
 - Releases publish to PyPI from the version tag too, through trusted publishing, when `sdk/python` has a version PyPI does not have yet. The Python SDK moves to 0.2.1 for `sign_hook()`.
+- `byrote server` names, at every start, each secret that still holds a `change-me` example value: the API key, the approver key, the callback secrets and the database password. It used to check the API key only, and `.env.example` and the platform guide said two values needed changing, where there are three.
 
 ### Security
 

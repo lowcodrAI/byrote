@@ -34,7 +34,10 @@ export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; por
   for (const tenant of await platform.tenantIds()) await expireSends((await platform.tenant(tenant)).store);
   const port = (server.address() as AddressInfo).port;
   options.log?.(`byrote server on :${port} (${platform.dialect}, sandbox ${sandbox})${env.BYROTE_APPROVER_KEY ? "" : ". BYROTE_APPROVER_KEY is not set: the API key can also approve"}`);
-  if (apiKey.startsWith("change-me")) options.log?.("BYROTE_API_KEY is the example value from .env.example. Replace it before byrote listens beyond this machine: openssl rand -hex 32");
+  const examples = exampleSecrets(env);
+  if (examples.length) {
+    options.log?.(`${examples.join(", ")} still ${examples.length === 1 ? "has its" : "have their"} example value from .env.example. Replace ${examples.length === 1 ? "it" : "each"} before byrote listens beyond this machine: openssl rand -hex 32`);
+  }
   return {
     port, platform,
     async close() {
@@ -42,4 +45,21 @@ export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; por
       await platform.close();
     },
   };
+}
+
+/** Every secret the server reads that still holds a `change-me` example value. The database password counts. */
+export function exampleSecrets(env: NodeJS.ProcessEnv): string[] {
+  const example = (value: string | undefined) => (value ?? "").toLowerCase().includes("change-me");
+  const found = ["BYROTE_API_KEY", "BYROTE_APPROVER_KEY", "BYROTE_CALLBACK_SECRETS", "BYROTE_CALLBACK_SECRET"].filter((name) => example(env[name]));
+  const database = env.BYROTE_DATABASE_URL;
+  if (database && /^postgres(ql)?:/.test(database)) {
+    let password = "";
+    try {
+      password = decodeURIComponent(new URL(database).password);
+    } catch {
+      // A URL that does not parse fails at connect, with its own error.
+    }
+    if (example(password)) found.push("the password in BYROTE_DATABASE_URL (POSTGRES_PASSWORD)");
+  }
+  return found;
 }

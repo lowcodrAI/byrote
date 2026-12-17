@@ -19,6 +19,7 @@ Every tool call, while recording and while running, goes through one function. I
 - `args` maps a dotted path to a value, or to a matcher: `equals`, `in`, `matches` (a regular expression), `lt`, `lte`, `gt`, `gte`, `not` (negates a nested matcher, e.g. `{ "not": { "matches": "^/srv/reports/" } }`). All of them have to match, and a missing argument matches nothing (including `not`). A deny rule with an argument matcher (including `not`) does not fire when the argument is missing, so the tool's schema must require that argument if the deny rule is intended to fail closed.
 - When several rules match, the strictest one wins. Order does not matter.
 - When none match, the defaults apply: reads are allowed, writes ask.
+- `effect` is exactly `allow`, `ask` or `deny`. A policy is checked when `byrote.config.json` loads and when a platform sends `PUT /config`: an unknown effect, rule key or matcher key is an error that names the rule. A matcher object takes only the keys above; to match a literal object, write `{ "equals": { ... } }`. Should an unchecked policy reach a call anyway, any effect but `allow` or `ask` counts as `deny`.
 
 ## Read or write
 

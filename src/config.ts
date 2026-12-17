@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { AGENTS, installedAgents, isAgent, type AgentId } from "./agents/index.js";
 import { ByroteError } from "./errors.js";
+import { checkPolicy } from "./policy.js";
 import type { Effect, Limits, OnFailure, Policy } from "./types.js";
 
 export interface McpServerConfig {
@@ -73,6 +74,7 @@ type ConfigFile = Partial<Omit<Config, "root" | "llm" | "limits" | "policy" | "m
 
 export function loadConfig(root = process.cwd(), env: NodeJS.ProcessEnv = process.env): Config {
   const file = readJson<ConfigFile>(join(root, CONFIG_FILE)) ?? {};
+  checkPolicy(file.policy, `${CONFIG_FILE}, policy`);
   const mcpServers = file.mcpServers ?? readJson<{ mcpServers?: Config["mcpServers"] }>(join(root, ".mcp.json"))?.mcpServers ?? {};
   const role = (name?: "compile" | "step" | "agent"): LlmConfig => {
     const own = name && file.llm?.[name];

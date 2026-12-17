@@ -16,6 +16,7 @@
 
 - Releases: every action in the release workflow is pinned to a commit. The package is built and tested in a job that holds no token; the jobs that publish to npm and PyPI download that artifact and run nothing from the repository, and no job has more than the one permission it needs.
 - Fixed: a project whose runtime could not start, because a tool server or the database was down, kept that failure for as long as the process lived: every later run, resume and trigger of that tenant got the same error until a restart. The next call now starts it again.
+- Fixed: `GET /runs?limit=-1` returned every run of the tenant on SQLite, where a negative limit means none, and was a 500 on Postgres. `limit` is kept between 1 and 500, and a value that is not a whole number is a 400.
 ### Security
 
 - A tenant's module could stop the whole server: a result JSON cannot hold, such as a function, or a message forged through `Object.prototype.toJSON`, threw outside any catch on both isolated-vm and QuickJS. Every message from the sandbox is now checked field by field and parsed under a catch; a bad one fails that run with `SCRIPT_ERROR`, and nothing else.

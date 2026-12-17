@@ -327,7 +327,10 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
   route("GET", t("/runs"), async (platform, request) => {
     const workflow = request.query.get("workflow") ?? undefined;
     const status = (request.query.get("status") ?? undefined) as Run["status"] | undefined;
-    const limit = Math.min(Number(request.query.get("limit") ?? 50) || 50, 500);
+    const asked = request.query.get("limit");
+    if (asked !== null && !/^-?\d+$/.test(asked)) return { status: 400, body: problem(400, "INPUT_INVALID", `limit must be a whole number, not ${JSON.stringify(asked)}; it is kept between 1 and 500`) };
+    // Kept between 1 and 500. SQLite reads LIMIT -1 as no limit at all, and Postgres refuses it.
+    const limit = Math.min(Math.max(Number(asked ?? 50), 1), 500);
     const runs = await (await project(platform, request)).store.listRuns({ ...(workflow ? { workflow } : {}), ...(status ? { status } : {}), limit });
     return { body: { items: runs.map(runOut), next_cursor: null } };
   });

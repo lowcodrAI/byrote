@@ -1,3 +1,4 @@
+import { basename, dirname, resolve } from "node:path";
 import ts from "typescript";
 import { toTypeScript } from "../schema.js";
 import type { Json, JsonSchema, PinnedTool } from "../types.js";
@@ -82,9 +83,16 @@ function typecheck(source: string, declarations: string): string[] {
   const files: Record<string, string> = { "/workflow.ts": source, "/context.d.ts": `${CONTEXT_TYPES}\n${declarations}\ndeclare const console: { log(...parts: unknown[]): void };` };
   const host = ts.createCompilerHost(options);
   const { getSourceFile, fileExists, readFile } = host;
-  host.getSourceFile = (name, version) => (files[name] !== undefined ? ts.createSourceFile(name, files[name], version) : getSourceFile(name, version));
-  host.fileExists = (name) => files[name] !== undefined || fileExists(name);
-  host.readFile = (name) => files[name] ?? readFile(name);
+  // The two files above and TypeScript's own library, and nothing else on this machine: a type can name any path
+  // (`typeof import("/srv/app/settings")`, `/// <reference path>`), and what it resolves to comes back in an error.
+  const library = resolve(dirname(ts.getDefaultLibFilePath(options)));
+  const ours = (name: string) => resolve(dirname(name)) === library && /^lib\.[a-z0-9.]+\.d\.ts$/.test(basename(name));
+  host.getSourceFile = (name, version) => (files[name] !== undefined ? ts.createSourceFile(name, files[name], version) : ours(name) ? getSourceFile(name, version) : undefined);
+  host.fileExists = (name) => files[name] !== undefined || (ours(name) && fileExists(name));
+  host.readFile = (name) => files[name] ?? (ours(name) ? readFile(name) : undefined);
+  host.directoryExists = () => false;
+  host.getDirectories = () => [];
+  host.realpath = (name) => name;
   const program = ts.createProgram(Object.keys(files), options, host);
   return ts.getPreEmitDiagnostics(program).map((diagnostic) => {
     const text = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
@@ -105,7 +113,7 @@ function lint(source: string): string[] {
     problems.push(`workflow.ts:${file.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${message}`);
   let hasDefault = false;
   const visit = (node: ts.Node): void => {
-    if (ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node) || (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)) {
+    if (ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node) || ts.isImportTypeNode(node) || (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)) {
       report(node, "a workflow is one file and cannot import");
     }
     if (ts.isIdentifier(node) && BANNED_GLOBALS.has(node.text) && !isNameOnly(node)) report(node, `${node.text} is not available in a workflow`);
@@ -114,6 +122,9 @@ function lint(source: string): string[] {
     ts.forEachChild(node, visit);
   };
   visit(file);
+  if (file.referencedFiles.length || file.typeReferenceDirectives.length || file.libReferenceDirectives.length) {
+    problems.push("workflow.ts:1 a workflow is one file and cannot reference another: remove the /// <reference> line");
+  }
   if (!hasDefault) problems.push("workflow.ts must `export default async function run(input, { tools, llm, approval, agent })`");
   return problems;
 }

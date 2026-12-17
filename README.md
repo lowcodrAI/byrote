@@ -228,9 +228,11 @@ Three skills: `byrote` turns a recurring task into a workflow, `byrote-repair` f
 
 ## Roadmap
 
-- [ ] **v0.2:** a GitHub Action that runs an approved workflow on a cron, with no server
+- [x] **0.2:** several recordings of one task, compiled into one workflow that reproduces each
+- [x] **0.2:** an agent finishes a run the script can't, without sending a write twice
+- [x] **0.2:** `byrote server` and a Python SDK, for agent platforms
+- [ ] A GitHub Action that runs an approved workflow on a cron, with no server
 - [ ] Plain HTTP and OpenAPI tools next to MCP, under the same policy and journal
-- [ ] Record several runs of one task, and compile what they have in common
 - [ ] A web page for approvals, next to the terminal
 - [ ] OpenTelemetry export of the run timeline
 - [ ] Measured adapters for more agents

@@ -135,7 +135,7 @@ const blocks = { codefirst: `${codeFirst}\n\n<sub>${codeFirstNote}</sub>`, fallb
 // Prose cannot be generated, so it is checked: every time or price written in these pages must be one the benchmarks measured.
 const measured = new Set(["$0", "$0.00"]);
 const say = (ms, usdValue) => {
-  if (ms != null) for (const text of [time(ms), `${Math.round(ms)} ms`, `${Math.round(ms / 1000)} seconds`, `${Math.round(ms / 1000)} secondes`, `${Math.round(ms)} milliseconds`, `${Math.round(ms)} millisecondes`, `${time(ms).replace(".", ",")}`]) measured.add(text);
+  if (ms != null) for (const text of [time(ms), `${(ms / 60000).toFixed(1)} min`, `${Math.round(ms / 60000)} minutes`, `${Math.round(ms)} ms`, `${Math.round(ms / 1000)} seconds`, `${Math.round(ms / 1000)} secondes`, `${Math.round(ms)} milliseconds`, `${Math.round(ms)} millisecondes`, `${time(ms).replace(".", ",")}`]) measured.add(text);
   if (usdValue != null && usdValue > 0) for (const text of [usd(usdValue), `$${usdValue.toFixed(2)}`, `${Math.round(usdValue * 100)} cents`, `${Math.round(usdValue * 100)} centimes`]) measured.add(text);
 };
 for (const { agent, compile, compiled } of bench.tasks) {
@@ -144,7 +144,27 @@ for (const { agent, compile, compiled } of bench.tasks) {
 say(mcp.oneToolCall.medianMs, mcp.oneToolCall.medianCostUsd);
 say(real.agent.medianMs, real.agent.medianCostUsd); say(real.compile.ms, real.compile.costUsd); say(real.compiled.medianMs, null); say(real.compiled.medianProcessMs, null);
 for (const ms of [real.agent.minMs, real.agent.maxMs, real.compiled.minMs, real.compiled.maxMs]) say(ms, null);
-const FIGURE = /\$\d+(?:\.\d+)?|\b\d+(?:[.,]\d+)? (?:ms|s|seconds|secondes|milliseconds|millisecondes|cents|centimes)\b/g;
+// The agents study and the fallback, as their tables give them: medians per row, and each attempt.
+const tokensSaid = (value) => value != null && measured.add(`${count(value)} tokens`);
+for (const entry of study) {
+  const done = entry.attempts.filter((item) => item.ms !== null);
+  const verified = done.filter((item) => item.verified);
+  if (done.length) say(median(done.map((item) => item.ms)), null), tokensSaid(median(done.map((item) => item.tokens).filter((value) => value !== null)));
+  if (verified.length) say(median(verified.map((item) => item.ms + (modeOf(entry) === "code-first" ? 0 : item.compileMs ?? 0))), null), say(median(verified.map((item) => item.ms + (item.compileMs ?? 0))), null);
+  const costs = done.map((item) => item.costUsd).filter((value) => value !== null);
+  if (costs.length) say(null, median(costs));
+  say(entry.modelLoadMs, null);
+  for (const item of done) say(item.ms, item.costUsd), tokensSaid(item.tokens);
+}
+for (const entry of fallback) {
+  const ran = entry.attempts.filter((item) => item.fallbackMs !== null);
+  if (!ran.length) continue;
+  say(median(ran.map((item) => item.fallbackMs)), null); tokensSaid(median(ran.map((item) => item.tokens)));
+  const costs = ran.map((item) => item.costUsd).filter((value) => value !== null);
+  if (costs.length) say(null, median(costs));
+  for (const item of ran) say(item.fallbackMs, item.costUsd), tokensSaid(item.tokens);
+}
+const FIGURE = /\$\d+(?:\.\d+)?|\b\d+(?:[.,]\d+)? (?:ms|s|min|minutes|seconds|secondes|milliseconds|millisecondes|cents|centimes)\b|\b\d{1,3}(?:,\d{3})+ tokens\b/g;
 // The launch drafts live in .harness/, which git ignores: checked here when present, skipped in a clone or CI.
 let stale = 0;
 for (const page of ["README.md", ".harness/launch.md"].filter((page) => existsSync(join(root, page)))) {

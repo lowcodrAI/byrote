@@ -33,7 +33,7 @@ What a tenant controls is bounded too, so that it costs that tenant and no other
 - **Type-check.** A module is type-checked in a process of its own: 512 MB, 20 s and 256 kB of source at most, four at a time. Past a limit, the module does not compile, and the error says which limit.
 - **MCP servers.** One answer from a tenant's server is cut off at 32 MB, and its list of tools at 100 pages. A tool whose schema holds more than 50,000 keys and values, 256 kB of text or 64 levels is refused, by name, when it is listed.
 - **Schemas.** A value is checked against a JSON Schema only if the schema holds at most 3,000 keys and values, 64 levels, 256 patterns, 64 alternatives in one `oneOf`, `anyOf` or `allOf`, and 256 kB of text. That goes for a module's `inputSchema`, a tool's schemas and the schema a module passes to `llm()`. Past a limit the value is invalid, and the error names the limit. The output schema byrote infers from what a tool returned always fits: it reads 16 levels, and leaves the deepest open when the whole would be too large.
-- **Patterns.** A `matches` in a policy gets 100 ms on a call's arguments, and the `pattern`s of a JSON Schema 250 ms on a value. Past that the call is denied, or the value invalid.
+- **Patterns.** A `matches` in a policy gets 100 ms on a call's arguments, and a JSON Schema 250 ms on a value, whatever in it is slow. Past that the call is denied, or the value invalid.
 
 ## Isolation
 

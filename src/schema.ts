@@ -29,7 +29,8 @@ export interface SchemaLimits {
 
 /** A second bound, for a shape nobody measured: a schema within the limits that still takes this long is given up on. */
 const PREPARE_MS = 250;
-const PATTERN_MS = 250;
+/** What one check of one value may take. A pattern that backtracks takes seconds, and so does uniqueItems on a long list. */
+const CHECK_MS = 250;
 const UNCHECKED = "value could not be checked";
 /** Whether a reason from validate() says that the value was not checked at all, and not that it is wrong. */
 export const unchecked = (reason: string): boolean => reason.startsWith(UNCHECKED);
@@ -84,9 +85,9 @@ addFormats(meta);
 
 /** A schema's check, or the reason it has none. Kept with the schema: a refusal costs a walk once, not each time. */
 const prepared = new WeakMap<JsonSchema, ValidateFunction | string>();
-/** Whether a schema carries a regular expression of its author's. Most do not, and are checked without a clock. */
+/** Whether a schema carries a regular expression of its author's: when a check runs out of time, that is the likely reason. */
 const patterned = new WeakMap<JsonSchema, boolean>();
-/** Schemas whose patterns ran out of time once. They are not run again: each run would hold the thread for its whole allowance. */
+/** Schemas whose check ran out of time once. They are not run again: each run would hold the thread for its whole allowance. */
 const tooSlow = new WeakSet<JsonSchema>();
 
 function hasPattern(node: unknown): boolean {
@@ -128,14 +129,16 @@ export function validate(schema: JsonSchema, value: unknown): string | null {
     prepared.set(schema, check);
   }
   if (typeof check === "string") return check;
-  if (!patterned.get(schema)) return check(value) ? null : explain(check.errors ?? []);
   // A schema can be a tenant's (its module's inputSchema, its server's tool schemas) and the value its module's:
-  // `"pattern": "^(a+)+$"` against thirty characters holds this thread for seconds, and twice as long for each one more.
-  const slow = `${UNCHECKED}: a pattern in its schema takes longer than ${PATTERN_MS} ms on it. Use one that does not backtrack`;
+  // `"pattern": "^(a+)+$"` against thirty characters holds this thread for seconds, and twice as long for each one
+  // more. `"uniqueItems": true` compares every item of a list with every other: 32,000 small objects take twelve seconds.
+  const slow = patterned.get(schema)
+    ? `${UNCHECKED}: a pattern in its schema takes longer than ${CHECK_MS} ms on it. Use one that does not backtrack`
+    : `${UNCHECKED}: its schema takes longer than ${CHECK_MS} ms on it`;
   if (tooSlow.has(schema)) return slow;
   const run = check;
   try {
-    return timed(PATTERN_MS, () => run(value)) ? null : explain(check.errors ?? []);
+    return timed(CHECK_MS, () => run(value)) ? null : explain(check.errors ?? []);
   } catch (error) {
     if (!(error instanceof OutOfTime)) throw error;
     tooSlow.add(schema);

@@ -29,6 +29,7 @@
 - A policy pattern that backtracks (`"matches": "^(a+)+$"`) held the server for as long as the match took, which can be hours, and so did a glob with several `*`. A pattern gets 100 ms; past that the call is denied and the reason names the pattern. Globs are matched without a regular expression, and `*` now also matches a line break. The same holds for a `pattern` in a JSON Schema, such as a module's own `inputSchema`: a value is checked for 250 ms at most, and is invalid past that.
 - A tenant could raise its own sandbox limits through `PUT /config`. The operator's `limits` are now the ceiling: a higher value is refused, one already stored is lowered, and a version compiled under higher limits runs under the operator's.
 - The type-checker could be made to read files on the server: `typeof import("/path")` and `/// <reference path>` resolved on disk, and what they found came back in the error text. It now reads the workflow, its tool types and TypeScript's own library, nothing else, and both forms are refused as imports.
+- A poll trigger set through the API without `everySeconds` polled every millisecond. It is required, a whole number of seconds, 1 or more.
 
 ## 0.2.0, 2026-12-17
 

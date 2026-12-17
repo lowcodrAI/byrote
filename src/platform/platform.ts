@@ -391,6 +391,11 @@ export function checkSettings(settings: unknown, ceiling: Limits | null): void {
       const at = `the trigger of ${workflow}`;
       if (!object(trigger) || !["manual", "cron", "poll", "webhook"].includes(trigger.type as string)) return fail(`${at} needs a type: manual, cron, poll or webhook`);
       if (trigger.type === "cron" && typeof trigger.schedule !== "string") fail(`${at} needs a schedule`);
+      if (trigger.type === "poll") {
+        if (typeof trigger.tool !== "string" || typeof trigger.idPath !== "string") fail(`${at} needs a tool and an idPath`);
+        // Without this a missing interval is NaN, and a timer set to NaN fires every millisecond.
+        if (!whole(trigger.everySeconds)) fail(`${at} needs everySeconds, a whole number of seconds, 1 or more`);
+      }
     }
   }
 }

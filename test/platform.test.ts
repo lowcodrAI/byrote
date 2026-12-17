@@ -261,6 +261,59 @@ export default async function run(input: InputOf<typeof inputSchema>, { tools }:
     expect(r.sim.violations).toEqual([]);
   });
 
+  it("with an approver key, only that key sends drafts and decides, and it reaches nothing else, whatever a tenant is called", async () => {
+    const approver = "test-approver-key-0123456789";
+    const r = await rig(database, { approverKey: approver });
+    const t = `acme-${unique()}`;
+    expect((await r.api("PUT", `/v1/tenants/${t}/config`, { policy: { rules: [{ tool: "*", effect: "allow" }] }, llm: "callback" })).status).toBe(200);
+    const source = `export const inputSchema = { type: "object", properties: {}, additionalProperties: false } as const;
+
+export default async function run(input: InputOf<typeof inputSchema>, { tools }: WorkflowContext) {
+  const { contacts } = await tools.crm.contacts({});
+  for (const contact of contacts) await tools.sheet.append({ name: contact.name });
+  return { rows: contacts.length };
+}
+`;
+    r.sim.answer = (envelope) => (envelope.tenant === t && envelope.purpose === "agent" && !envelope.tools
+      ? { content: JSON.stringify({ source, done: true }), model: "sim-model", usage: { input_tokens: 200, output_tokens: 80 }, cost_usd: 0.001 }
+      : undefined);
+    const draft = async () => {
+      const started = await r.api("POST", `/v1/tenants/${t}/code-first`, { name: "contacts-code", task: "Copy every contact's name to the sheet" });
+      return (await r.until(() => r.api("GET", `/v1/tenants/${t}/jobs/${started.body.job_id}`), (j) => j.body.status !== "running", "the draft")).body.result.id as string;
+    };
+
+    const id = await draft();
+    expect((await r.api("POST", `/v1/tenants/${t}/code-first/${id}/send`, { by: "Ada" })).status).toBe(403);
+    expect((await r.api("GET", `/v1/tenants/${t}/code-first/${id}`, undefined, approver)).body).toMatchObject({ status: "held" });
+    const sending = await r.api("POST", `/v1/tenants/${t}/code-first/${id}/send`, { by: "Ada" }, approver);
+    expect(sending.status).toBe(202);
+    const sent = (await r.until(() => r.api("GET", `/v1/tenants/${t}/jobs/${sending.body.job_id}`, undefined, approver), (j) => j.body.status !== "running", "the send")).body;
+    expect(sent, JSON.stringify(sent.error)).toMatchObject({ status: "succeeded", result: { draft_id: id, version: 1 } });
+    expect(r.sim.tenant(t).rows).toHaveLength(2);
+
+    const second = await draft();
+    expect((await r.api("POST", `/v1/tenants/${t}/code-first/${second}/refuse`, { by: "Ada" }, approver)).body).toMatchObject({ status: "refused" });
+
+    expect((await r.api("GET", `/v1/tenants/${t}/approvals`, undefined, approver)).status).toBe(200);
+    const decide = `/v1/tenants/${t}/approvals/${sent.result.approval_id}/decide`;
+    expect((await r.api("POST", decide, { approved: true, by: "Ada" })).status).toBe(403);
+    expect((await r.api("POST", decide, { approved: true, by: "Ada" }, approver)).body).toMatchObject({ status: "approved" });
+
+    // Everything else is the API key's, even where a tenant's name makes the path look like an approval's.
+    for (const [method, path, body] of [
+      ["PUT", "/v1/tenants/approvals/config", { policy: { rules: [{ tool: "*", effect: "allow" }] } }],
+      ["DELETE", "/v1/tenants/approvals", undefined],
+      ["GET", "/v1/tenants/approvals/workflows/decide/versions", undefined],
+      ["PUT", `/v1/tenants/${t}/config`, {}],
+      ["GET", `/v1/tenants/${t}/runs`, undefined],
+      ["POST", `/v1/tenants/${t}/code-first`, { name: "x", task: "y" }],
+      ["PUT", "/v1/callback", { url: "http://example.com", secrets: ["x"] }],
+    ] as [string, string, Json | undefined][]) {
+      expect((await r.api(method, path, body, approver)).status, `${method} ${path}`).toBe(403);
+    }
+    expect(r.sim.violations).toEqual([]);
+  });
+
   it("refuses MCP servers on private addresses and anything but a URL", async () => {
     const r = await rig(database);
     const t = `acme-${unique()}`;

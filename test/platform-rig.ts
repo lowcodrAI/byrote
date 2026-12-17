@@ -60,7 +60,7 @@ afterEach(async () => {
 
 export const unique = () => Math.random().toString(36).slice(2, 8);
 
-export async function rig(database: "sqlite" | "postgres"): Promise<Rig> {
+export async function rig(database: "sqlite" | "postgres", options: { approverKey?: string } = {}): Promise<Rig> {
   const sim = new SimPlatform([SECRET]);
   const url = await sim.listen();
   const root = mkdtempSync(join(tmpdir(), "byrote-platform-"));
@@ -69,7 +69,7 @@ export async function rig(database: "sqlite" | "postgres"): Promise<Rig> {
     database: file, root,
     callback: { url, secrets: [SECRET] }, provider: stubProvider([]),
   });
-  const server = createPlatformServer(platform, { apiKey: KEY });
+  const server = createPlatformServer(platform, { apiKey: KEY, ...options });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const made: Rig = {

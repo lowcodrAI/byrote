@@ -13,7 +13,7 @@ That is all it needs: without `BYROTE_DATABASE_URL` it keeps its data in `.byrot
 | Variable | |
 |---|---|
 | `BYROTE_API_KEY` | Required, 16 characters or more. The platform sends it as `Authorization: Bearer`. |
-| `BYROTE_APPROVER_KEY` | When set, only this key decides approvals, and the API key cannot. Keep it away from anything an agent can reach. |
+| `BYROTE_APPROVER_KEY` | When set, only this key decides approvals and sends code-first drafts, and the API key cannot. It reads approvals, drafts and jobs, refuses drafts, and reaches no other route. Keep it away from anything an agent can reach. |
 | `BYROTE_DATABASE_URL` | `postgres://…` for Postgres, with DBOS as the durable engine. Otherwise a SQLite path. |
 | `BYROTE_CALLBACK_URL`, `BYROTE_CALLBACK_SECRETS` | The platform's callback, and its secrets, comma-separated: byrote signs with the first. `PUT /v1/callback` overrides both. |
 | `BYROTE_LLM` | `callback`: `llm()`, `agent()`, compile and repair use the platform's model through `llm.complete`. A tenant's config can say otherwise with `"llm"`. |

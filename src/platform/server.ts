@@ -33,6 +33,8 @@ interface Request {
 }
 
 type Handler = (platform: Platform, request: Request) => Promise<{ status?: number; body: Json }>;
+type Route = [method: string, pattern: RegExp, handler: Handler, approver: boolean];
+const APPROVER = true;
 
 const STATUS: Partial<Record<ErrorCode, number>> = {
   NOT_FOUND: 404, UNAUTHORIZED: 401, FORBIDDEN: 403, TOO_LARGE: 413, STATE: 409,
@@ -43,10 +45,11 @@ const MiB = 1024 * 1024;
 
 /** `byrote server`: the platform protocol over HTTP. Every route under a tenant sees that tenant's store and nothing else. */
 export function createPlatformServer(platform: Platform, options: ServerOptions): Server {
-  const routes: [string, RegExp, Handler][] = [];
-  const route = (method: string, path: string, handler: Handler) => {
+  const routes: Route[] = [];
+  /** `approver`: the approver key may call this route. It may call no other. */
+  const route = (method: string, path: string, handler: Handler, approver = false) => {
     const pattern = new RegExp(`^${path.replace(/\{(\w+)\}/g, (_, name: string) => `(?<${name}>[^/]+)`)}$`);
-    routes.push([method, pattern, handler]);
+    routes.push([method, pattern, handler, approver]);
   };
   const t = (path: string) => `/v1/tenants/{tenant}${path}`;
   const project = (platform: Platform, request: Request) => platform.tenant(request.params.tenant!);
@@ -144,7 +147,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     const found = await store.getDraft(request.params.id!);
     if (!found) throw new ByroteError("NOT_FOUND", `there is no code-first draft ${request.params.id}`);
     return { body: draftOut(request.params.id!, found.status, found) };
-  });
+  }, APPROVER);
   route("POST", t("/code-first/{id}/send"), async (platform, request) => {
     if (options.approverKey && !request.approver) throw new ByroteError("FORBIDDEN", "sending a draft's writes needs the approver key");
     const { by, trigger } = (request.body ?? {}) as { by?: string; trigger?: Trigger };
@@ -196,7 +199,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
         clearInterval(renew);
       }
     });
-  });
+  }, APPROVER);
   route("POST", t("/code-first/{id}/refuse"), async (platform, request) => {
     const { by } = (request.body ?? {}) as { by?: string };
     const byrote = await project(platform, request);
@@ -207,7 +210,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
       throw new ByroteError("STATE", `draft ${id} is ${(await byrote.store.getDraft(id))?.status ?? found.status}, not held`);
     }
     return { body: draftOut(id, "refused", { ...found, outcome: { by: by ?? null } }) };
-  });
+  }, APPROVER);
 
   // ── compile and verify, as jobs ──
   route("POST", t("/workflows/{name}/compile"), async (platform, request) => {
@@ -239,7 +242,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     const found = await (await project(platform, request)).store.getJob(request.params.id!);
     if (!found) throw new ByroteError("NOT_FOUND", `there is no job ${request.params.id}`);
     return { body: { id: found.id, kind: found.kind, status: found.status, result: found.result, error: found.error as Json, created_at: found.createdAt, ended_at: found.endedAt } };
-  });
+  }, APPROVER);
 
   // ── workflows and versions ──
   route("GET", t("/workflows"), async (platform, request) => ({
@@ -288,7 +291,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
   route("GET", t("/approvals"), async (platform, request) => {
     const status = request.query.get("status") as Approval["status"] | null;
     return { body: { items: (await (await project(platform, request)).store.listApprovals(status ? { status } : {})).map(approvalOut), next_cursor: null } };
-  });
+  }, APPROVER);
   route("GET", t("/approvals/{id}"), async (platform, request) => {
     const byrote = await project(platform, request);
     const approval = await byrote.store.getApproval(request.params.id!);
@@ -302,7 +305,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
         diff: await diffToParent(byrote.store, version), source: version.source,
       },
     };
-  });
+  }, APPROVER);
   route("POST", t("/approvals/{id}/decide"), async (platform, request) => {
     if (options.approverKey && !request.approver) throw new ByroteError("FORBIDDEN", "deciding an approval needs the approver key");
     const { approved, by, note, response } = (request.body ?? {}) as { approved?: boolean; by?: string; note?: string; response?: Json };
@@ -312,7 +315,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     const decided = await byrote.decide(request.params.id!, { approved, by, ...(note ? { note } : {}), ...(response !== undefined ? { response } : {}) });
     if (decided.kind === "version" && approved) await platform.refreshTriggers(request.params.tenant!);
     return { body: approvalOut(decided) };
-  });
+  }, APPROVER);
 
   // ── runs ──
   route("POST", t("/workflows/{name}/runs"), async (platform, request) => {
@@ -398,7 +401,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
   });
 }
 
-async function handle(platform: Platform, routes: [string, RegExp, Handler][], options: ServerOptions, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handle(platform: Platform, routes: Route[], options: ServerOptions, req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
     const url = new URL(req.url ?? "/", "http://byrote");
     const method = req.method ?? "GET";
@@ -431,8 +434,8 @@ async function handle(platform: Platform, routes: [string, RegExp, Handler][], o
       const key = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
       const approver = options.approverKey ? same(key, options.approverKey) : false;
       if (!approver && !same(key, options.apiKey)) throw new ByroteError("UNAUTHORIZED", "send Authorization: Bearer <BYROTE_API_KEY>");
-      // The approver key decides approvals, and only that.
-      if (approver && !/\/approvals\/[^/]+(\/decide)?$|\/approvals$/.test(url.pathname)) throw new ByroteError("FORBIDDEN", "the approver key only reads and decides approvals");
+      // The approver key reads and decides approvals and drafts, and nothing else: the route it matched says so, not a pattern over the path.
+      if (approver && !found[3]) throw new ByroteError("FORBIDDEN", "the approver key only reads and decides approvals and code-first drafts");
       if (params.tenant !== undefined && !TENANT_ID.test(params.tenant)) throw new ByroteError("NOT_FOUND", `there is no tenant called ${params.tenant}`);
       const body = await readBody(req, options.maxBodyBytes ?? MiB);
       const result = await found[2](platform, { method, params, query: url.searchParams, body, approver });

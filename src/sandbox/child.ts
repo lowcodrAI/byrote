@@ -8,7 +8,9 @@ import type { ChildMessage, HostMessage, Isolate, StartMessage } from "./protoco
 process.env.TZ = "UTC";
 
 let isolate: Isolate | null = null;
-const emit = (message: ChildMessage): void => void process.send!(message);
+// Always a string. Node's IPC acts on its own before any listener sees an object whose `cmd` starts with NODE_
+// (NODE_HANDLE_ACK, NODE_HANDLE_NACK...), and the script can shape what goes out: a string is only ever data.
+const emit = (message: ChildMessage): void => void process.send!(JSON.stringify(message));
 
 function fail(error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);

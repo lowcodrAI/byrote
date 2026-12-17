@@ -18,6 +18,11 @@ describe("byrote server at start", () => {
     } finally {
       await started.close();
     }
+    for (const empty of ["", " "]) {
+      const blank = await startPlatformServer({ env: { BYROTE_API_KEY: KEY, BYROTE_HOST: empty }, port: 0, root: root() });
+      expect(blank.host).toBe("127.0.0.1");
+      await blank.close();
+    }
     const wide = await startPlatformServer({ env: { BYROTE_API_KEY: KEY, BYROTE_HOST: "0.0.0.0" }, port: 0, root: root() });
     expect(wide.host).toBe("0.0.0.0");
     await wide.close();

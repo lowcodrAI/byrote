@@ -18,7 +18,8 @@ export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; por
   };
   if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65_535) throw new ByroteError("CONFIG", `the port must be a number from 0 to 65535, not ${options.port}`);
   // This machine only, unless the operator says otherwise: the image sets 0.0.0.0, where the container is the boundary.
-  const host = options.host ?? env.BYROTE_HOST ?? "127.0.0.1";
+  // An empty value is unset, not "every interface", which is what Node would make of "".
+  const host = options.host || env.BYROTE_HOST?.trim() || "127.0.0.1";
   // Refuse to start, rather than fail the first run, when no isolate loads.
   const sandbox = await assertSandbox(env.BYROTE_SANDBOX === "isolated-vm" || env.BYROTE_SANDBOX === "quickjs" ? env.BYROTE_SANDBOX : "auto");
   const root = options.root ?? process.cwd();

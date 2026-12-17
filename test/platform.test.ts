@@ -390,6 +390,29 @@ export default async function run(input: InputOf<typeof inputSchema>, { tools }:
     }
   });
 
+  it.each(["NODE_HANDLE_ACK", "NODE_HANDLE_NACK"])("a tenant's code-first module that forges Node's %s fails its own job, and the server keeps serving the others", async (cmd) => {
+    const r = await rig(database);
+    const [victim, attacker] = [`acme-${unique()}`, `mallory-${unique()}`];
+    await onboard(r, victim);
+    expect((await r.api("PUT", `/v1/tenants/${attacker}/config`, { policy: { rules: [{ tool: "*", effect: "allow" }] }, llm: "callback" })).status).toBe(200);
+    const source = `export const inputSchema = { type: "object", properties: {}, additionalProperties: false } as const;
+
+export default async function run(input: InputOf<typeof inputSchema>, { tools }: WorkflowContext) {
+  (Object.prototype as any).toJSON = () => ({ cmd: "${cmd}" });
+  await tools.crm.contacts({});
+  return 1;
+}
+`;
+    r.sim.answer = (envelope) => (envelope.tenant === attacker && envelope.purpose === "agent" && !envelope.tools
+      ? { content: JSON.stringify({ source, done: true }), model: "sim-model", usage: { input_tokens: 10, output_tokens: 10 }, cost_usd: 0.001 }
+      : undefined);
+    const started = await r.api("POST", `/v1/tenants/${attacker}/code-first`, { name: "forge", task: "anything" });
+    expect(started.status).toBe(202);
+    await r.until(() => r.api("GET", `/v1/tenants/${attacker}/jobs/${started.body.job_id}`), (job) => job.body.status !== "running", "the attacker's job");
+    expect((await r.api("GET", "/v1/health")).status).toBe(200);
+    expect((await runToEnd(r, victim)).status).toBe("completed");
+  });
+
   it("refuses MCP servers on private addresses and anything but a URL", async () => {
     const r = await rig(database);
     const t = `acme-${unique()}`;

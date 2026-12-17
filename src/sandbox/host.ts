@@ -97,8 +97,17 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
 
       child.on("message", (raw: unknown) => {
         // The script can shape what the child sends. A message that is not exactly one of ours ends this run
-        // as SCRIPT_ERROR, and nothing else: a throw here would take the whole process down.
-        const message = readMessage(raw);
+        // as SCRIPT_ERROR, and nothing else: a throw here would take the whole process down. The child sends
+        // strings only; an object could carry a NODE_ `cmd` that Node's IPC would act on.
+        let parsed: unknown = null;
+        if (typeof raw === "string") {
+          try {
+            parsed = JSON.parse(raw);
+          } catch {
+            parsed = null;
+          }
+        }
+        const message = readMessage(parsed);
         if (!message) return reject(new ByroteError("SCRIPT_ERROR", "the sandbox sent a malformed message"));
         switch (message.t) {
           case "ready":

@@ -32,6 +32,9 @@ describe.each(["isolated-vm", "quickjs"] as const)("the %s sandbox", (driver) =>
     ["a log that is not JSON", `{ t: "log", json: "{" }`],
     ["a driver of its own", `{ t: "ready", driver: "none" }`],
     ["a message type of its own", `{ t: "exit" }`],
+    // Node's IPC handles these itself, before any listener: they must never reach it as objects.
+    ["Node's own NODE_HANDLE_ACK", `{ cmd: "NODE_HANDLE_ACK" }`],
+    ["Node's own NODE_HANDLE_NACK", `{ cmd: "NODE_HANDLE_NACK" }`],
   ])("fails the run when the module forges %s", async (_name, forged) => {
     const calls: BridgeCall[] = [];
     const body = `Object.prototype.toJSON = function () { return ${forged}; }; await tools.a.b({}); return 1;`;

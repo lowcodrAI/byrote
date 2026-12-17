@@ -1,6 +1,6 @@
 # byrote for Python
 
-Add recurring tasks to an agent platform written in Python. This package is the platform's side of the [byrote v1 protocol](../../protocol/v1/README.md): a typed client for `byrote server`, the signature check, and one handler for byrote's callbacks. Python 3.10 or later, standard library only.
+Add recurring tasks to an agent platform written in Python. This package is the platform's side of the [byrote v1 protocol](https://github.com/lowcodrAI/byrote/blob/main/protocol/v1/README.md): a typed client for `byrote server`, the signature check, and one handler for byrote's callbacks. Python 3.10 or later, standard library only.
 
 ```python
 from byrote import Client, Platform, CallContext, AuthRequired

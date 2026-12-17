@@ -1,5 +1,6 @@
 import { canonical, getPath, signature } from "./canonical.js";
 import { ByroteError } from "./errors.js";
+import { OutOfTime, timed } from "./timed.js";
 import type { Approval, ArgMatcher, Effect, Json, Policy, PolicyEffect, PolicyRule } from "./types.js";
 
 export interface ToolCall {
@@ -60,12 +61,18 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): { effect: PolicyEf
   if (ctx.granted && !ctx.granted.has(call.tool)) {
     return { effect: "deny", reason: `${call.tool} is not in this version's permissions` };
   }
-  const host = strictest(call, ctx.policy.rules) ?? {
-    effect: effectOf(call.effect === "read" ? (ctx.policy.defaults?.read ?? "allow") : (ctx.policy.defaults?.write ?? "ask")),
-    reason: `default for a ${call.effect}`,
-  };
-  const pinned = strictest(call, ctx.pinned ?? []);
-  return pinned && RANK[pinned.effect] > RANK[host.effect] ? pinned : host;
+  try {
+    const host = strictest(call, ctx.policy.rules) ?? {
+      effect: effectOf(call.effect === "read" ? (ctx.policy.defaults?.read ?? "allow") : (ctx.policy.defaults?.write ?? "ask")),
+      reason: `default for a ${call.effect}`,
+    };
+    const pinned = strictest(call, ctx.pinned ?? []);
+    return pinned && RANK[pinned.effect] > RANK[host.effect] ? pinned : host;
+  } catch (error) {
+    // A rule nobody could evaluate may be the one that forbids this call, so the call is denied.
+    if (error instanceof Undecided) return { effect: "deny", reason: error.message };
+    throw error;
+  }
 }
 
 function strictest(call: ToolCall, rules: PolicyRule[]): { effect: PolicyEffect; reason: string } | null {
@@ -78,9 +85,49 @@ function strictest(call: ToolCall, rules: PolicyRule[]): { effect: PolicyEffect;
   return found && { effect: found.effect, reason: found.rule.reason ?? `rule ${found.effect} ${found.rule.tool}` };
 }
 
+/**
+ * `*` stands for any run of characters. Matched by hand, part by part: a glob is the tenant's and so may the name be,
+ * and as a regular expression `a*a*a*a*a*b` backtracks for minutes on a name a few hundred characters long.
+ */
 export function globMatch(pattern: string, name: string): boolean {
-  const source = pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*");
-  return new RegExp(`^${source}$`).test(name);
+  const parts = pattern.split("*");
+  if (parts.length === 1) return pattern === name;
+  const first = parts[0]!;
+  const last = parts[parts.length - 1]!;
+  if (name.length < first.length + last.length || !name.startsWith(first) || !name.endsWith(last)) return false;
+  const end = name.length - last.length;
+  let at = first.length;
+  // The leftmost place each part fits leaves the most room for the parts after it.
+  for (const part of parts.slice(1, -1)) {
+    const found = name.indexOf(part, at);
+    if (found < 0 || found + part.length > end) return false;
+    at = found + part.length;
+  }
+  return true;
+}
+
+/** A rule could not be evaluated in the time it is allowed. */
+class Undecided extends Error {}
+
+const PATTERN_MS = 100;
+/** Matchers whose pattern ran out of time once. They are not run again: each run would hold the thread for its whole allowance. */
+const tooSlow = new WeakSet<ArgMatcher>();
+
+/**
+ * `matches`, in bounded time. The tenant writes the pattern and its module the text, and this runs on the thread
+ * that serves every tenant: `^(a+)+$` against forty characters would hold it for hours.
+ */
+function patternTest(matcher: ArgMatcher, text: string): boolean {
+  const slow = () => new Undecided(`the pattern ${JSON.stringify(matcher.matches)} takes longer than ${PATTERN_MS} ms on this argument; write one that does not backtrack`);
+  if (tooSlow.has(matcher)) throw slow();
+  const regex = new RegExp(matcher.matches!);
+  try {
+    return timed(PATTERN_MS, () => regex.test(text));
+  } catch (error) {
+    if (!(error instanceof OutOfTime)) throw error;
+    tooSlow.add(matcher);
+    throw slow();
+  }
 }
 
 function argsMatch(rule: PolicyRule, args: Json): boolean {
@@ -104,7 +151,7 @@ function isMatcher(value: unknown): value is ArgMatcher {
 function matches(m: ArgMatcher, actual: unknown): boolean {
   if (m.equals !== undefined && (actual === undefined || canonical(actual) !== canonical(m.equals))) return false;
   if (m.in && !m.in.some((item) => actual !== undefined && canonical(item) === canonical(actual))) return false;
-  if (m.matches !== undefined && (typeof actual !== "string" || !new RegExp(m.matches).test(actual))) return false;
+  if (m.matches !== undefined && (typeof actual !== "string" || !patternTest(m, actual))) return false;
   if (m.not !== undefined && (actual === undefined || !isMatcher(m.not) || matches(m.not, actual))) return false;
   const bounds = [m.lt, m.lte, m.gt, m.gte];
   if (bounds.some((b) => b !== undefined)) {

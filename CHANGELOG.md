@@ -26,6 +26,7 @@
 - A module a tenant's model wrote could stop the whole server at compile time: forty type aliases in 1 kB made the type-checker take the whole heap, on the thread that serves every tenant, and Node aborts a process that runs out of heap. A module is now type-checked in a process of its own, in a thread with a 512 MB heap, for 20 s and 256 kB of source at most; one that passes a limit is reported as a module that does not compile.
 - A tenant's MCP server could fill the server's memory with one answer that never ends, or with a tool list that always has one more page. One answer is cut off at 32 MB and a tool list at 100 pages.
 - `PUT /config` stored values of the wrong type, and one of them (`"idempotent": 5`) stopped the server from starting again, for every tenant. Every field is checked when it is stored and again when the tenant is opened, and a tenant that cannot be opened at start is named in the log while the server starts for the others.
+- A policy pattern that backtracks (`"matches": "^(a+)+$"`) held the server for as long as the match took, which can be hours, and so did a glob with several `*`. A pattern gets 100 ms; past that the call is denied and the reason names the pattern. Globs are matched without a regular expression, and `*` now also matches a line break. The same holds for a `pattern` in a JSON Schema, such as a module's own `inputSchema`: a value is checked for 250 ms at most, and is invalid past that.
 
 ## 0.2.0, 2026-12-17
 

@@ -1,10 +1,23 @@
 import { Ajv2020, type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
+import { OutOfTime, timed } from "./timed.js";
 import type { Json, JsonSchema } from "./types.js";
 
 const ajv = new Ajv2020({ strict: false, allErrors: true, useDefaults: true });
 (addFormatsModule as unknown as (a: Ajv2020) => void)(ajv);
 const compiled = new WeakMap<JsonSchema, ValidateFunction>();
+
+const PATTERN_MS = 250;
+/** Whether a schema carries a regular expression of its author's. Most do not, and are checked without a clock. */
+const patterned = new WeakMap<JsonSchema, boolean>();
+/** Schemas whose patterns ran out of time once. They are not run again: each run would hold the thread for its whole allowance. */
+const tooSlow = new WeakSet<JsonSchema>();
+
+function hasPattern(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(hasPattern);
+  if (typeof node !== "object" || node === null) return false;
+  return "pattern" in node || "patternProperties" in node || Object.values(node).some(hasPattern);
+}
 
 /** Null when valid, else a readable reason. Fills in defaults on `value`. */
 export function validate(schema: JsonSchema, value: unknown): string | null {
@@ -13,8 +26,21 @@ export function validate(schema: JsonSchema, value: unknown): string | null {
     const { $schema: _dialect, $id: _id, ...rest } = schema;
     check = ajv.compile(rest);
     compiled.set(schema, check);
+    patterned.set(schema, hasPattern(rest));
   }
-  return check(value) ? null : explain(check.errors ?? []);
+  if (!patterned.get(schema)) return check(value) ? null : explain(check.errors ?? []);
+  // A schema can be a tenant's (its module's inputSchema, its server's tool schemas) and the value its module's:
+  // `"pattern": "^(a+)+$"` against thirty characters holds this thread for seconds, and twice as long for each one more.
+  const slow = `value could not be checked: a pattern in its schema takes longer than ${PATTERN_MS} ms on it. Use one that does not backtrack`;
+  if (tooSlow.has(schema)) return slow;
+  const run = check;
+  try {
+    return timed(PATTERN_MS, () => run(value)) ? null : explain(check.errors ?? []);
+  } catch (error) {
+    if (!(error instanceof OutOfTime)) throw error;
+    tooSlow.add(schema);
+    return slow;
+  }
 }
 
 /** One line per kind of problem: fourteen rows with the same fault are one fault. */

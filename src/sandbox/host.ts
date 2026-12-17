@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ByroteError, serializeError, type ErrorCode, type SerializedError } from "../errors.js";
 import type { Json, Limits, StepKind } from "../types.js";
-import type { ChildMessage, DriverName, HostMessage } from "./protocol.js";
+import type { DriverName, HostMessage } from "./protocol.js";
 
 export interface BridgeCall {
   kind: StepKind;
@@ -95,7 +95,11 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
         send();
       };
 
-      child.on("message", (message: ChildMessage) => {
+      child.on("message", (raw: unknown) => {
+        // The script can shape what the child sends. A message that is not exactly one of ours ends this run
+        // as SCRIPT_ERROR, and nothing else: a throw here would take the whole process down.
+        const message = readMessage(raw);
+        if (!message) return reject(new ByroteError("SCRIPT_ERROR", "the sandbox sent a malformed message"));
         switch (message.t) {
           case "ready":
             driver = message.driver;
@@ -103,22 +107,23 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
           case "unavailable":
             return reject(new ByroteError("SANDBOX_UNAVAILABLE", `no isolate could be loaded, refusing to run (${message.message})`));
           case "call": {
-            if (!KINDS.has(message.kind) || typeof message.json !== "string" || message.json.length > MAX_MESSAGE) {
-              return reject(new ByroteError("SCRIPT_ERROR", "malformed call from the sandbox"));
-            }
             if (++toolCalls > limits.maxToolCalls) return limit("LIMIT_TOOL_CALLS", `the run made more than ${limits.maxToolCalls} calls`);
-            const call: BridgeCall = { kind: message.kind, name: String(message.name), args: JSON.parse(message.json) as Json };
+            const call: BridgeCall = { kind: message.kind, name: message.name, args: message.value };
             const overlaps = call.kind === "llm";
             queue = answer(message.id, call, queue, overlaps ? barrier : queue);
             if (!overlaps) barrier = queue;
             return;
           }
           case "log":
-            request.onLog?.(JSON.parse(message.json) as Json);
+            try {
+              request.onLog?.(message.value);
+            } catch {
+              // A log line is never worth a run.
+            }
             return;
           case "done":
             // Settle only after calls the script forgot to await have been journaled.
-            void queue.then(() => resolve(JSON.parse(message.json) as Json));
+            void queue.then(() => resolve(message.value));
             return;
           case "fail":
             void queue.then(() => reject(scriptError(message.error)));
@@ -141,6 +146,55 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
     child.removeAllListeners();
     child.on("error", () => undefined);
     child.kill("SIGKILL");
+  }
+}
+
+type CheckedMessage =
+  | { t: "ready"; driver: DriverName }
+  | { t: "unavailable"; message: string }
+  | { t: "call"; id: number; kind: StepKind; name: string; value: Json }
+  | { t: "log" | "done"; value: Json }
+  | { t: "fail"; error: SerializedError };
+
+const DRIVERS = new Set<string>(["isolated-vm", "quickjs"]);
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const text = (value: unknown, max = MAX_MESSAGE): value is string => typeof value === "string" && value.length <= max;
+
+/** Parses a JSON string from the child; undefined when it is not one. */
+function payload(json: unknown): { value: Json } | undefined {
+  if (!text(json)) return undefined;
+  try {
+    return { value: JSON.parse(json) as Json };
+  } catch {
+    return undefined;
+  }
+}
+
+/** A message from the child, checked field by field, or null. Nothing in it is trusted before this. */
+export function readMessage(raw: unknown): CheckedMessage | null {
+  if (!isObject(raw) || typeof raw.t !== "string") return null;
+  switch (raw.t) {
+    case "ready":
+      return typeof raw.driver === "string" && DRIVERS.has(raw.driver) ? { t: "ready", driver: raw.driver as DriverName } : null;
+    case "unavailable":
+      return text(raw.message, 4000) ? { t: "unavailable", message: raw.message } : null;
+    case "call": {
+      if (!Number.isSafeInteger(raw.id) || typeof raw.kind !== "string" || !KINDS.has(raw.kind as StepKind) || !text(raw.name, 1000)) return null;
+      const parsed = payload(raw.json);
+      return parsed ? { t: "call", id: raw.id as number, kind: raw.kind as StepKind, name: raw.name, value: parsed.value } : null;
+    }
+    case "log":
+    case "done": {
+      const parsed = payload(raw.json);
+      return parsed ? { t: raw.t, value: parsed.value } : null;
+    }
+    case "fail": {
+      const error = raw.error;
+      if (!isObject(error) || !text(error.message) || typeof error.code !== "string") return null;
+      return { t: "fail", error: { code: error.code as ErrorCode, message: error.message, ...(error.details === undefined ? {} : { details: error.details as Json }) } as SerializedError };
+    }
+    default:
+      return null;
   }
 }
 

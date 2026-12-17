@@ -106,18 +106,10 @@ export function dbosEngine(options: { databaseUrl: string; tenant: string }): Du
       void result.then(() => running.delete(result));
     },
     async prune(before) {
-      for (;;) {
-        const old = await DBOS.listWorkflows({ workflow_id_prefix: `${options.tenant}:`, endTime: new Date(before).toISOString(), limit: 500 });
-        if (old.length === 0) return;
-        await DBOS.deleteWorkflows(old.map((item) => item.workflowID));
-      }
+      await deleteOwn(options.tenant, { endTime: new Date(before).toISOString() });
     },
     async erase() {
-      for (;;) {
-        const all = await DBOS.listWorkflows({ workflow_id_prefix: `${options.tenant}:`, limit: 500 });
-        if (all.length === 0) return;
-        await DBOS.deleteWorkflows(all.map((item) => item.workflowID));
-      }
+      await deleteOwn(options.tenant, {});
     },
     async close() {
       await Promise.all(running);
@@ -130,4 +122,21 @@ export function dbosEngine(options: { databaseUrl: string; tenant: string }): Du
       }
     },
   };
+}
+
+/**
+ * Deletes this tenant's DBOS workflows, and no one else's. DBOS matches `workflow_id_prefix` with an unescaped LIKE,
+ * where `_` stands for any character: tenant `a_b` would also list `aXb`'s. So every id is checked here, and the ones
+ * that only look alike are stepped over.
+ */
+async function deleteOwn(tenant: string, filter: { endTime?: string }): Promise<void> {
+  const prefix = `${tenant}:`;
+  let others = 0;
+  for (;;) {
+    const page = await DBOS.listWorkflows({ ...filter, workflow_id_prefix: prefix, limit: 500, offset: others, loadInput: false, loadOutput: false });
+    if (page.length === 0) return;
+    const own = page.map((item) => item.workflowID).filter((id) => id.startsWith(prefix));
+    others += page.length - own.length;
+    if (own.length) await DBOS.deleteWorkflows(own);
+  }
 }

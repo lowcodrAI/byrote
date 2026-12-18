@@ -11,9 +11,10 @@ const bin = join(import.meta.dirname, "../bin/byrote.js");
 /** The demo as a stranger runs it: no key, no Postgres, an empty folder. */
 function demo(name: string) {
   const cwd = mkdtempSync(join(tmpdir(), "byrote-demo-"));
-  const { ANTHROPIC_API_KEY: _key, BYROTE_DATABASE_URL: _url, ...env } = process.env;
+  const { ANTHROPIC_API_KEY: _key, BYROTE_DATABASE_URL: _url, FORCE_COLOR: _color, ...env } = process.env;
   const result = spawnSync(process.execPath, [bin, "demo", name, "--yes"], { cwd, env: { ...env, PATH: "/nonexistent", NO_COLOR: "1" }, encoding: "utf8" });
-  return { ...result, world: readState(join(cwd, "byrote-demo", name, "world")) };
+  const dir = join(cwd, "byrote-demo", name);
+  return { ...result, dir, world: readState(join(dir, "world")) };
 }
 const yesterday = () => new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
 
@@ -31,6 +32,30 @@ it("payouts-to-sheet writes yesterday's payouts, flagged, and prints a measured 
   const trace = JSON.parse(readFileSync(join(import.meta.dirname, "../examples/payouts-to-sheet/trace.json"), "utf8")) as Trace;
   expect(stdout).toContain(`$${trace.costUsd!.toFixed(4)}`);
   expect(stdout).toMatch(/compiled run: \d+ ms, \$0\.00/);
+});
+
+it("receipt --markdown prints the same figures in a table, with the notes below", () => {
+  const { dir, stdout } = demo("payouts-to-sheet");
+  const receipt = (...flags: string[]) => spawnSync(process.execPath, [bin, "receipt", "payouts-to-sheet", ...flags], {
+    cwd: dir, env: { FORCE_COLOR: "1" }, encoding: "utf8",
+  });
+  const result = receipt("--markdown");
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).not.toContain("\x1b");
+  const table = result.stdout.split("\n").filter((line) => line.startsWith("|"));
+  expect(table.slice(0, 2)).toEqual(["| metric | agent run | compiled run |", "| --- | ---: | ---: |"]);
+  const rows = table.slice(2).map((line) => line.split("|").slice(1, -1).map((cell) => cell.trim()));
+  expect(rows.map(([label]) => label)).toEqual(["time", "tokens", "tool calls", "llm steps", "TOTAL"]);
+  const text = stdout.split("\n").map((line) => line.trim().replace(/\s+/g, " "));
+  for (const row of rows) {
+    expect(row).toHaveLength(3);
+    expect(text).toContain(row.join(" "));
+  }
+  expect(result.stdout).toContain("|\n\n- compiled: workflow time of its one run\n- agent: one recorded run, ");
+
+  const conflict = receipt("--json", "--markdown");
+  expect(conflict.status).toBe(1);
+  expect(conflict.stderr).toContain("choose either --json or --markdown");
 });
 
 it("invoice-matching marks exactly the invoices that were paid in full", () => {

@@ -282,13 +282,15 @@ const commands: Record<string, Command> = {
     }),
   },
   receipt: {
-    usage: "receipt <workflow> [--json]",
+    usage: "receipt <workflow> [--json|--markdown]",
     about: "Agent run vs compiled runs: time, tokens, dollars",
-    options: { json: { type: "boolean" } },
+    options: { json: { type: "boolean" }, markdown: { type: "boolean" } },
     run: ([name], flags) => withProject(async (project) => {
+      if (flags.json && flags.markdown) throw new ByroteError("CONFIG", "choose either --json or --markdown");
       const found = await receipt(project.store, need(name, "a workflow"));
       if (!found) throw new ByroteError("NOT_FOUND", `${name} has no completed run yet`);
       if (flags.json) return say(JSON.stringify(found, null, 2));
+      if (flags.markdown) return say(receiptLines(found, "markdown").join("\n"));
       say();
       receiptLines(found).forEach((line) => say(line));
       say();

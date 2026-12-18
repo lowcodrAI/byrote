@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Releases: the release workflow stages the npm package instead of publishing it, and a maintainer makes it public by approving it with a security key. The workflow alone can no longer publish to npm.
+
 ## 0.2.1, 2026-12-18
 
 - Policy: a `not` matcher negates another argument matcher, for example `{ "not": { "matches": "^/srv/reports/" } }`. A missing argument matches nothing, `not` included, so a deny rule on an argument the tool does not require does not fire when the argument is absent. Thanks to @20vaidehiv-lgtm (#7).

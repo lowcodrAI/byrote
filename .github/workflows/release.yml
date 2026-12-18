@@ -1,4 +1,5 @@
 # Publishes when a version tag is pushed. npm and PyPI trust this workflow directly (trusted publishing), so there is no token.
+# On npm the version is only staged: it becomes public when a maintainer approves it with a security key.
 #
 # What is published is built and tested in jobs that hold no token and cannot ask for one. The jobs that can ask for
 # one run no code from this repository or from its dependencies: they download what was built and hand it to the registry.
@@ -38,7 +39,9 @@ jobs:
         with: { name: npm, path: package }
       # A tarball, not a folder: npm runs no script of the package when it publishes one.
       # The ./ matters: npm reads "package/byrote-0.2.1.tgz" as the GitHub repository package/byrote-0.2.1.tgz.
-      - run: npm publish ./package/byrote-*.tgz --provenance --access public
+      # Staged, not published: npm's trusted publisher for byrote allows `npm stage publish` and nothing more, so this
+      # job cannot make a version public. A maintainer approves it on npmjs.com, or with `npm stage approve <id>`.
+      - run: npm stage publish ./package/byrote-*.tgz --provenance --access public
 
   github-release:
     needs: npm

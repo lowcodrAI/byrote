@@ -137,7 +137,9 @@ Often you should use one of them.
 - [x] **A person decides.** A version goes live after it passes and someone approves that exact hash. Versions never change afterwards.
 - [x] **A real sandbox.** isolated-vm or QuickJS, in a child process with an empty environment (on Windows, only the path to the system folder). If neither loads, nothing runs.
 
-One thing it cannot do: **tell you that the agent was right.** byrote repeats what it recorded. A wrong recording that gets approved stays wrong, so read the evidence that `approve` shows you. The [threat model](docs/threat-model.md) says where the other limits are.
+These five are enforced on every run. Verification is evidence of another kind: it shows that the module reproduces what was recorded, not what it does with an input no recording showed.
+
+One thing it cannot do: **tell you that the agent was right.** byrote repeats what it recorded. A wrong recording that gets approved stays wrong, so read the evidence that `approve` shows you. The [threat model](docs/threat-model.md) says where the other limits are, and what [a hostile line in a tool's output](docs/threat-model.md#prompt-injection) can and cannot do.
 
 ## fig. 06: quickstart
 

@@ -47,22 +47,39 @@ const works = (agent) => agents.some((entry) => entry.agent === agent && entry.p
 const order = (a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)) || Number(a.local) - Number(b.local)
   || String(a.modelLabel ?? a.model).localeCompare(String(b.modelLabel ?? b.model)) || NAMES[a.agent].localeCompare(NAMES[b.agent])
   || Number(modeOf(a) === "code-first") - Number(modeOf(b) === "code-first");
+const recordedOf = (entry) => entry.attempts.filter((item) => item.ms !== null);
+/** Median time from the start of the recording to a verified module, over the attempts that got there. Null if none did. */
+const verifiedMs = (entry) => {
+  const verified = entry.attempts.filter((item) => item.ms !== null && item.verified);
+  return verified.length ? median(verified.map((item) => item.ms + (item.compileMs ?? 0))) : null;
+};
+const cells = (entry) => {
+  const recorded = recordedOf(entry);
+  const tokens = recorded.map((item) => item.tokens).filter((value) => value !== null);
+  const costs = recorded.map((item) => item.costUsd).filter((value) => value !== null);
+  return {
+    agent: NAMES[entry.agent], version: entry.version.replace(/[^\d.]/g, ""), works: works(entry.agent) ? "yes" : "not shown yet", model: entry.modelLabel ?? entry.model,
+    mode: modeOf(entry) === "code-first" ? "code-first" : "recorded", passed: `**${entry.passed} of ${entry.attempted}**`,
+    recording: recorded.length ? time(median(recorded.map((item) => item.ms))) : "none",
+    verified: verifiedMs(entry) === null ? "none" : time(verifiedMs(entry)),
+    tokens: tokens.length ? count(median(tokens)) : "not reported",
+    cost: entry.local ? "local, no API cost" : costs.length ? usd(median(costs)) : "not reported",
+  };
+};
 const score = table(
   ["Agent", "Version", "Adapter works", "Model", "Mode", "Passed the task", "Recording, median", "To a verified module, median", "Tokens", "Cost"],
-  [...agents].sort(order).map((entry) => {
-    const recorded = entry.attempts.filter((item) => item.ms !== null);
-    const verified = entry.attempts.filter((item) => item.ms !== null && item.verified);
-    const tokens = recorded.map((item) => item.tokens).filter((value) => value !== null);
-    const costs = recorded.map((item) => item.costUsd).filter((value) => value !== null);
-    return [
-      NAMES[entry.agent], entry.version.replace(/[^\d.]/g, ""), works(entry.agent) ? "yes" : "not shown yet", entry.modelLabel ?? entry.model,
-      modeOf(entry) === "code-first" ? "code-first" : "recorded", `**${entry.passed} of ${entry.attempted}**`,
-      recorded.length ? time(median(recorded.map((item) => item.ms))) : "none",
-      verified.length ? time(median(verified.map((item) => item.ms + (item.compileMs ?? 0)))) : "none",
-      tokens.length ? count(median(tokens)) : "not reported",
-      entry.local ? "local, no API cost" : costs.length ? usd(median(costs)) : "not reported",
-    ];
-  }),
+  [...agents].sort(order).map(cells).map((row) => [row.agent, row.version, row.works, row.model, row.mode, row.passed, row.recording, row.verified, row.tokens, row.cost]),
+);
+// The README's short form: for each agent, the recorded pairing that passed most often, and among equals the one that
+// reached a verified module soonest. The rule is fixed here so that nobody picks the rows by hand.
+const best = Object.keys(NAMES)
+  .map((agent) => agents.filter((entry) => entry.agent === agent && modeOf(entry) !== "code-first")
+    .sort((a, b) => b.passed - a.passed || (verifiedMs(a) ?? Infinity) - (verifiedMs(b) ?? Infinity))[0])
+  .filter(Boolean)
+  .sort((a, b) => Number(a.local) - Number(b.local) || NAMES[a.agent].localeCompare(NAMES[b.agent]));
+const bestTable = table(
+  ["Agent", "Version", "Model", "Passed the task", "Recording, median", "To a verified module, median"],
+  best.map(cells).map((row) => [row.agent, row.version, row.model, row.passed, row.recording, row.verified]),
 );
 // Where the local rows ran. Hosted models run on their provider's machines, so no hardware is named for them.
 const hardwareOf = (entries) => [...new Set(entries.filter((entry) => entry.local).map((entry) => entry.hardware ?? "hardware not recorded"))].join("; ");
@@ -70,6 +87,8 @@ const hardwareNote = (entries) => (entries.some((entry) => entry.local)
   ? ` Local models ran on ${hardwareOf(entries)}, and their times depend on it. Claude Code's rows run on Anthropic's API${entries.some((entry) => !entry.local && entry.agent === "codex") ? ", and Codex's default model on OpenAI's" : ""}, where the hardware does not apply.`
   : "");
 const scoreNote = `Measured ${[...new Set(agents.map((entry) => entry.date))].sort().join(" and ")} on the payouts task, three attempts per row, none repeated. An attempt passes only if the agent's own result, the compile, the verification and a cold run were all correct. "Recorded": an agent does the task, then a model compiles it. "Code-first": the model writes the module and its run is the recording. "To a verified module" counts the recording and the compile, for the attempts that got there; model load is left out. Code-first tokens include writing the module; recorded tokens are the recording's only. "Adapter works" means at least one attempt with that agent, with any model, passed: a model that gets the task wrong does not make the agent unsupported.${hardwareNote(agents)} Every attempt is listed in [bench/agents.json](https://github.com/lowcodrAI/byrote/blob/main/bench/agents.json).`;
+
+const bestNote = `Each agent with the model it passed most often with, recorded and then compiled: ${best.length} of the ${agents.length} rows measured. Measured ${[...new Set(best.map((entry) => entry.date))].sort().join(" and ")} on the payouts task, three attempts per row, none repeated. An attempt passes only if the agent's own result, the compile, the verification and a cold run were all correct. "To a verified module" counts the recording and the compile; model load is left out.${hardwareNote(best)} [All ${agents.length} rows](docs/agents.md#tested), with the pairings that failed and why.`;
 
 const MODES = { "record-then-compile": "record, then compile", "code-first": "code-first" };
 const loaded = (entry) => (entry.modelLoadMs == null ? "" : `<br><sub>model load ${time(entry.modelLoadMs)}, not counted</sub>`);
@@ -131,7 +150,7 @@ const onNetwork = table(
 );
 const realNote = `GitHub's own MCP server, read-only, over the public API, and the reference filesystem server. ${real.model}, ${real.date}. Compiling cost ${usd(real.compile.costUsd)}. Reproduce: \`${real.command}\``;
 
-const blocks = { codefirst: `${codeFirst}\n\n<sub>${codeFirstNote}</sub>`, fallback: `${fell}\n\n<sub>${fellNote}</sub>`, skills: `${triggers}\n\n<sub>${triggersNote}</sub>`, real: `${onNetwork}\n\n<sub>${realNote}</sub>`, receipt: `${receipt}\n\n<sub>${receiptNote}</sub>`, once, agents: `${score}\n\n<sub>${scoreNote}</sub>`, mcp: `${viaMcp}\n\n<sub>${mcpNote}</sub>` };
+const blocks = { codefirst: `${codeFirst}\n\n<sub>${codeFirstNote}</sub>`, fallback: `${fell}\n\n<sub>${fellNote}</sub>`, skills: `${triggers}\n\n<sub>${triggersNote}</sub>`, real: `${onNetwork}\n\n<sub>${realNote}</sub>`, receipt: `${receipt}\n\n<sub>${receiptNote}</sub>`, once, agents: `${score}\n\n<sub>${scoreNote}</sub>`, agentsbest: `${bestTable}\n\n<sub>${bestNote}</sub>`, mcp: `${viaMcp}\n\n<sub>${mcpNote}</sub>` };
 // Prose cannot be generated, so it is checked: every time or price written in these pages must be one the benchmarks measured.
 const measured = new Set(["$0", "$0.00"]);
 const say = (ms, usdValue) => {

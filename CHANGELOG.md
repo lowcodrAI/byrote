@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Releases: the release workflow stages the npm package instead of publishing it, and a maintainer makes it public by approving it with a security key. The workflow alone can no longer publish to npm.
+- Exit codes say what happened. `byrote run`, `resume` and `approve` exit `3` when the run stopped to wait for a person; it was `0`, the same as a completed run. A command that could not start, for a usage or configuration error, exits `2`; it was `1`. `1` is a failure: a failed run, a version that did not verify. The codes are in the command line reference.
 
 ## 0.2.1, 2026-12-18
 

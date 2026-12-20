@@ -20,6 +20,12 @@ import { VERSION } from "../version.js";
 import { demo } from "./demo.js";
 import { args as short, QUICKJS_NOTE, checkLine, clip, confirm, count, fields, highlight, ink, ms, pad, receiptLines, say, Ticker, timelineLines, title, usd, wrap } from "./ui.js";
 
+/**
+ * What a script or a CI job reads. `waiting` is not a failure: the run stopped for a person, and running the command
+ * again would start a second run, not finish this one.
+ */
+export const EXIT = { ok: 0, failed: 1, usage: 2, waiting: 3 } as const;
+
 type Options = NonNullable<ParseArgsConfig["options"]>;
 interface Command {
   usage: string;
@@ -363,7 +369,7 @@ const commands: Record<string, Command> = {
       if (key.length < 16) {
         // A first run, not a fault: one line that says what to do, no usage text.
         process.stderr.write(`byrote server needs BYROTE_API_KEY${key ? " of 16 characters or more" : ""}. Make one with: export BYROTE_API_KEY=$(openssl rand -hex 32)\n`);
-        return 1;
+        return EXIT.usage;
       }
       const { startPlatformServer } = await import("../platform/start.js");
       const started = await startPlatformServer({
@@ -694,7 +700,7 @@ export async function finish(project: Byrote, runId: string, json: boolean, laun
     const whole = run.processMs === null ? "" : ` (${ms(run.processMs)} with process start)`;
     if (run.status === "completed") say(`${ink.bold(`done in ${ms(run.activeMs)}${whole}, ${usd(cost)}`)}  ${ink.dim(`byrote receipt ${run.workflow}`)}`);
   }
-  return run.status === "failed" ? 1 : 0;
+  return run.status === "failed" ? EXIT.failed : run.status === "waiting" ? EXIT.waiting : EXIT.ok;
 }
 
 const status = (run: Run): string => (run.status === "completed" ? ink.ok("✓") : run.status === "failed" ? ink.fail("✗") : ink.accent("…"));
@@ -755,7 +761,7 @@ export async function main(argv: string[]): Promise<number> {
   const command = Object.hasOwn(commands, name) ? commands[name] : undefined;
   if (!command) {
     say(`Unknown command "${name}". Try byrote --help.`);
-    return 2;
+    return EXIT.usage;
   }
   try {
     const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...command.options, help: { type: "boolean", short: "h" } } });
@@ -768,7 +774,8 @@ export async function main(argv: string[]): Promise<number> {
     const code = error instanceof ByroteError ? error.code : (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS") ? "USAGE" : null;
     if (!code) throw error;
     process.stderr.write(`${ink.fail(code)} ${(error as Error).message}\n`);
-    if (code === "USAGE" || code === "CONFIG") process.stderr.write(`${ink.dim(`usage: byrote ${command.usage}`)}\n`);
-    return 1;
+    if (code !== "USAGE" && code !== "CONFIG") return EXIT.failed;
+    process.stderr.write(`${ink.dim(`usage: byrote ${command.usage}`)}\n`);
+    return EXIT.usage;
   }
 }

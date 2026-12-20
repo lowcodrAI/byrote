@@ -62,3 +62,14 @@
 | `byrote import <file> [--name <name>] [--task <text>] [--allow-other-tools]` | Add a recording: a trace.json from `export`, or (experimental) a Claude Code session file |
 
 `approve`, `reject` and `expose` refuse to run when the environment says an agent started them. See the [threat model](./threat-model#where-it-stops) for what that is worth.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Done. For `run`, `resume` and an `approve` that lets a run go on: the run completed |
+| `1` | It failed: a run failed, a version did not verify, a `doctor` check failed, a person said no, or what you named does not exist |
+| `2` | The command could not start: an unknown command or option, a missing argument, or a configuration that cannot be used |
+| `3` | A run stopped to wait for a person: an approval, or a write whose result is unknown. Nothing failed, and nothing is retried. Decide it with `byrote approve`. Running the command again starts another run |
+
+In a script or a CI job, treat `3` as "not finished yet", not as an error to retry.

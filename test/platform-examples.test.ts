@@ -76,7 +76,7 @@ it("the handler refuses a bad signature and answers unknown tools as not found",
 
 it("byrote server without a key says how to make one, in one line", () => {
   const result = spawnSync(process.execPath, [bin, "server"], { cwd: tmpdir(), env: { PATH: process.env.PATH ?? "" }, encoding: "utf8" });
-  expect(result.status).toBe(1);
+  expect(result.status).toBe(2);
   expect(result.stdout).toBe("");
   expect(result.stderr).toBe("byrote server needs BYROTE_API_KEY. Make one with: export BYROTE_API_KEY=$(openssl rand -hex 32)\n");
 });

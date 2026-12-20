@@ -16,4 +16,6 @@
 | `byrote serve [--port <n>]` | Fire cron, webhook and poll triggers |
 | `byrote list`, `show`, `runs`, `timeline <run>`, `receipt <workflow>` | Inspect |
 
+Exit codes: `0` done, `1` failed, `2` the command could not start (usage or configuration), `3` a run is waiting for a person. On `3`, do not run the command again: that starts another run. A person decides it with `byrote approve`.
+
 Full reference: https://github.com/lowcodrAI/byrote/blob/main/docs/cli.md

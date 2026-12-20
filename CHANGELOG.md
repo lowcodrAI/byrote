@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The recording file has a version. `byrote export` writes `"version": 1` and the address of its JSON Schema, which is new in `protocol/recording/`. `byrote import` reads a file with no version as version 1, and refuses any other version instead of guessing at its fields. The examples carry both fields.
 - Releases: the release workflow stages the npm package instead of publishing it, and a maintainer makes it public by approving it with a security key. The workflow alone can no longer publish to npm.
 
 ## 0.2.1, 2026-12-18

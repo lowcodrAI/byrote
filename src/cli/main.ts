@@ -10,12 +10,13 @@ import { addCost, totalInput } from "../llm/provider.js";
 import { serveStdio, serveToolset } from "../mcp/serve.js";
 import { installedAgents } from "../agents/index.js";
 import { agentAccess, INSTRUCTIONS, toolbox, toolName } from "../mcp/toolbox.js";
+import { readRecordingFile, toRecordingFile } from "../record/file.js";
 import { Recorder } from "../record/recorder.js";
 import { unifiedDiff } from "../repair/repair.js";
 import { receipt, timeline } from "../report/report.js";
 import { assertSandbox } from "../sandbox/host.js";
 import { listenHost } from "../triggers/worker.js";
-import type { Approval, Json, Run, Trace, Trigger, VerificationReport } from "../types.js";
+import type { Approval, Json, Run, Trigger, VerificationReport } from "../types.js";
 import { VERSION } from "../version.js";
 import { demo } from "./demo.js";
 import { args as short, QUICKJS_NOTE, checkLine, clip, confirm, count, fields, highlight, ink, ms, pad, receiptLines, say, Ticker, timelineLines, title, usd, wrap } from "./ui.js";
@@ -93,7 +94,7 @@ const commands: Record<string, Command> = {
     options: { name: { type: "string" }, task: { type: "string" }, "allow-other-tools": { type: "boolean" } },
     run: ([file], flags) => withProject(async (project) => {
       const text = readFileSync(need(file, "a file: a trace.json, or a Claude Code session (~/.claude/projects/<folder>/<session>.jsonl)"), "utf8");
-      const exported = parseTrace(text);
+      const exported = readRecordingFile(text);
       if (exported) {
         const trace = { ...exported, ...(flags.name ? { name: flags.name as string } : {}), id: newId("trc") };
         await project.store.saveTrace(trace);
@@ -426,7 +427,7 @@ const commands: Record<string, Command> = {
   export: {
     usage: "export <recording>",
     about: "Print a recording as JSON",
-    run: ([name]) => withProject(async (project) => say(JSON.stringify(await project.trace(need(name, "a recording")), null, 2))),
+    run: ([name]) => withProject(async (project) => say(JSON.stringify(toRecordingFile(await project.trace(need(name, "a recording"))), null, 2))),
   },
   prune: {
     usage: "prune [--days 30]",
@@ -472,16 +473,6 @@ const commands: Record<string, Command> = {
 };
 
 // ── pieces shared by commands ────────────────────────────────────────────────
-
-/** A whole-file JSON trace, as `byrote export` writes it. A session file is one JSON object per line. */
-function parseTrace(text: string): Trace | null {
-  try {
-    const value = JSON.parse(text) as Partial<Trace>;
-    return value && Array.isArray(value.calls) && typeof value.name === "string" ? (value as Trace) : null;
-  } catch {
-    return null;
-  }
-}
 
 export async function recordCommand(project: Byrote, name: string, task: string, allowWrites: boolean): Promise<void> {
   const provider = await project.provider("agent");

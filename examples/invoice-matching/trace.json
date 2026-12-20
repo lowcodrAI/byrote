@@ -1,4 +1,6 @@
 {
+  "$schema": "https://raw.githubusercontent.com/lowcodrAI/byrote/main/protocol/recording/v1.json",
+  "version": 1,
   "id": "trc_b6aec00f0827c0b5",
   "usage": {
     "inputTokens": 8,

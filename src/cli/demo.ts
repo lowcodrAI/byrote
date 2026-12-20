@@ -9,6 +9,7 @@ import { CONFIG_FILE, DEFAULT_LIMITS, type LlmConfig } from "../config.js";
 import { Byrote } from "../byrote.js";
 import { DEMO_TASKS, demoTask, type DemoTask } from "../demo/tasks.js";
 import { ByroteError } from "../errors.js";
+import { readRecordingFile } from "../record/file.js";
 import { receipt } from "../report/report.js";
 import type { Envelope, Trace, WorkflowVersion } from "../types.js";
 import { finish, recordCommand, showVerdict } from "./main.js";
@@ -49,7 +50,7 @@ export async function demo(options: { name: string; live: boolean; yes: boolean;
       version = result.version;
       say(highlight(version.source));
     } else {
-      const trace = { ...(JSON.parse(readFileSync(join(examples, task.name, "trace.json"), "utf8")) as Trace), id: newId("trc") };
+      const trace = { ...readRecordingFile(readFileSync(join(examples, task.name, "trace.json"), "utf8"))!, id: newId("trc") };
       await project.store.saveTrace(trace);
       title("record", `${task.name} · ${trace.model}, recorded ${new Date(trace.startedAt).toISOString().slice(0, 10)}`);
       for (const call of trace.calls) say(`${ink.ok("→")} ${ink.bold(call.tool)}${call.effect === "write" ? ink.accent("  write") : ""}`);

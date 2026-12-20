@@ -225,7 +225,7 @@ Three skills: `byrote` turns a recurring task into a workflow, `byrote-repair` f
 | [Threat model](docs/threat-model.md) | [Writing workflows](docs/workflows.md) | [Configuration](docs/config.md) |
 | [Benchmarks](docs/benchmarks.md) | [Policy](docs/policy.md), [repair](docs/repair.md) | [TypeScript API](docs/api.md) |
 | [Platform server](docs/server.md) | [Production](docs/operate.md) | [Platform protocol](protocol/v1/README.md) |
-| | [For agent platforms](docs/platforms.md) | |
+| | [For agent platforms](docs/platforms.md) | [Recording file](protocol/recording/README.md) |
 
 ## Roadmap
 

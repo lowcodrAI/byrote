@@ -42,7 +42,7 @@ A version is a module plus an envelope: trigger, input schema, permissions, pinn
 
 Versions are never edited. A repair or a recompile creates the next one. A run keeps the version it started with until it ends, also if another version becomes active meanwhile.
 
-Permissions are not chosen by the model. They are the tools the agent used successfully in the recording, with the schemas those tools had. If a server changes an input schema later, the run stops before its first call with `SCHEMA_DRIFT`.
+Permissions are not chosen by the model. They are the tools the agent used successfully in the recording, with the schemas those tools had. If a server changes an input schema later, the run stops before its first call with `SCHEMA_DRIFT`. It stops the same way if the server says a tool writes and the recording called it a read: whether a tool reads or writes is the server's to say, never the recording's.
 
 ## Verification
 

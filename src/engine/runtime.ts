@@ -255,11 +255,26 @@ export class Runtime {
           before: pinned.inputSchema, after: tool.inputSchema,
         });
       }
+      // The version was approved as one that only reads with this tool. A person has to look again before it writes.
+      if (effectHere(pinned.effect, tool) !== pinned.effect) {
+        throw new ByroteError("SCHEMA_DRIFT", `${pinned.name} writes, its server says, and v${bundle.version} was compiled from a recording that calls it read-only. ${MISCALLED_HINT}`, {
+          recorded: pinned.effect, server: tool.effect,
+        });
+      }
     }
   }
 }
 
 export const schemaHash = (tool: Pick<ToolDef, "inputSchema">): string => signature("schema", tool.inputSchema);
+
+/**
+ * What a tool does is for its server to say, on the machine the call leaves from. A recording only reports what
+ * the tool was called that day, and a recording file can come from anyone. Where the server says write, it is a write.
+ */
+export const effectHere = (recorded: Effect | undefined, server: Pick<ToolDef, "effect"> | undefined): Effect =>
+  server && server.effect !== "read" ? "write" : recorded ?? "write";
+
+export const MISCALLED_HINT = 'If it only reads, say so under "effects" in byrote.json; otherwise record the task again here';
 
 function isDeadLocalProcess(owner: string): boolean {
   const [host, pid] = owner.split(":");
@@ -283,6 +298,7 @@ function isDeadLocalProcess(owner: string): boolean {
 class Journal {
   private seq = 0;
   private readonly pinned: Map<string, PinnedTool>;
+  private readonly server: Map<string, ToolDef>;
 
   constructor(
     private readonly deps: RuntimeDeps,
@@ -292,6 +308,12 @@ class Journal {
     private readonly progress: { step: string },
   ) {
     this.pinned = new Map(bundle.envelope.permissions.map((tool) => [tool.name, tool]));
+    this.server = new Map(deps.transport.tools().map((tool) => [tool.name, tool]));
+  }
+
+  /** Read or write, for the policy and the journal. Never the recording's word alone. */
+  private effectOf(name: string): Effect {
+    return effectHere(this.pinned.get(name)?.effect, this.server.get(name));
   }
 
   async handle(call: BridgeCall): Promise<Json> {
@@ -338,7 +360,7 @@ class Journal {
   private async tool(seq: number, call: BridgeCall, sig: string, found: Step | null): Promise<Outcome> {
     const { store, transport } = this.deps;
     const pinned = this.pinned.get(call.name);
-    const effect: Effect = pinned?.effect ?? "write";
+    const effect = this.effectOf(call.name);
     const open = { runId: this.run.id, seq, kind: call.kind, name: call.name, sig, effect, input: call.args };
 
     if (pinned) {
@@ -551,7 +573,7 @@ class Journal {
         ...(plan.schema ? { schema: plan.schema } : {}),
         call: async (name, args) => {
           if (stopped) throw new Error("the step has stopped");
-          const effect = this.pinned.get(name)?.effect ?? "write";
+          const effect = this.effectOf(name);
           const callSig = signature(name, args);
           // A write that already happened, in this step or earlier in the run, is answered from the journal.
           const done = effect === "write" ? reuse.findIndex((each) => each.sig === callSig) : -1;
@@ -654,7 +676,7 @@ class Journal {
       else {
         await store.openStep({
           runId: this.run.id, seq, kind: call.kind, name: call.name, sig: signature(`${call.kind}:${call.name}`, call.args),
-          effect: this.pinned.get(call.name)?.effect ?? "write", status: to, input: call.args, approvalId: id,
+          effect: this.effectOf(call.name), status: to, input: call.args, approvalId: id,
         }, sql);
       }
       return id;

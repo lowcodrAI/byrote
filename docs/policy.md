@@ -29,6 +29,8 @@ A tool is a read only if its server says so with the MCP annotation `readOnlyHin
 { "effects": { "crm.search_*": "read" } }
 ```
 
+A recording does not decide this. It reports what a tool was on the machine that recorded, and a recording file can come from someone else. When a recording calls a tool a read and the server says it writes, `byrote verify` fails before it sends anything, and a run stops before its first call with `SCHEMA_DRIFT`.
+
 ## Ask
 
 The run pauses and the call waits in `byrote approvals`. An approval covers that one call with those exact arguments.

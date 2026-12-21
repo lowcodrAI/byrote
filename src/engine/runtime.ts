@@ -274,7 +274,7 @@ export const schemaHash = (tool: Pick<ToolDef, "inputSchema">): string => signat
 export const effectHere = (recorded: Effect | undefined, server: Pick<ToolDef, "effect"> | undefined): Effect =>
   server && server.effect !== "read" ? "write" : recorded ?? "write";
 
-export const MISCALLED_HINT = 'If it only reads, say so under "effects" in byrote.json; otherwise record the task again here';
+export const MISCALLED_HINT = 'If it only reads, say so under "effects" in byrote.config.json; otherwise record the task again here';
 
 function isDeadLocalProcess(owner: string): boolean {
   const [host, pid] = owner.split(":");
@@ -314,6 +314,14 @@ class Journal {
   /** Read or write, for the policy and the journal. Never the recording's word alone. */
   private effectOf(name: string): Effect {
     return effectHere(this.pinned.get(name)?.effect, this.server.get(name));
+  }
+
+  /**
+   * Safe to send again with the same key after a crash or a lost answer. The recording and the server both have to
+   * say so: sending a write twice on a recording's word alone is the one thing the journal exists to prevent.
+   */
+  private repeatable(name: string): boolean {
+    return this.pinned.get(name)?.idempotent === true && this.server.get(name)?.idempotent === true;
   }
 
   async handle(call: BridgeCall): Promise<Json> {
@@ -391,7 +399,7 @@ class Journal {
         return { ok: answer.output ?? null };
       }
     }
-    if (found?.status === "intent" && effect === "write" && !pinned?.idempotent) {
+    if (found?.status === "intent" && effect === "write" && !this.repeatable(call.name)) {
       return this.park(seq, call, "intent", "in_doubt", `Did ${call.name} happen?`, {
         reason: "The process stopped between sending this write and recording its result.", args: call.args,
       });
@@ -427,7 +435,7 @@ class Journal {
         return this.fail(seq, "intent", { code: "TOOL_UNAVAILABLE", message: `${call.name}: ${(error as Error).message}` });
       }
       // A write timed out or the connection dropped: the same doubt as a crash.
-      if (pinned?.idempotent) return this.fail(seq, "intent", { code: "TOOL_UNAVAILABLE", message: `${call.name}: ${(error as Error).message}` });
+      if (this.repeatable(call.name)) return this.fail(seq, "intent", { code: "TOOL_UNAVAILABLE", message: `${call.name}: ${(error as Error).message}` });
       return this.park(seq, call, "intent", "in_doubt", `Did ${call.name} happen?`, {
         reason: `The write was sent but no answer came back (${(error as Error).message}).`, args: call.args,
       });
@@ -549,7 +557,7 @@ class Journal {
     for (const open of (await store.agentCalls(run, seq)).filter((each) => each.status === "intent")) {
       if (open.effect === "read") {
         await store.settleAgentCall(run, seq, open.n, { status: "error", error: { code: "TOOL_UNAVAILABLE", message: "interrupted" } });
-      } else if (this.pinned.get(open.tool)?.idempotent) {
+      } else if (this.repeatable(open.tool)) {
         const retried = await this.agentInvoke(seq, open.n, open.tool, open.input, "write");
         if ("stop" in retried) return this.stopAgent(seq, call, retried.stop);
       } else {
@@ -634,7 +642,7 @@ class Journal {
         if (auth) return { stop: { failed: { code: "TOOL_AUTH", message: `${name}: ${error.message}`, ...(this.run.actor ? { details: { actor: this.run.actor } } : {}) } } };
         return { error };
       }
-      if (effect === "read" || error instanceof ByroteError || this.pinned.get(name)?.idempotent) {
+      if (effect === "read" || error instanceof ByroteError || this.repeatable(name)) {
         await store.settleAgentCall(run, seq, n, { status: "error", error: { code: "TOOL_UNAVAILABLE", message: (error as Error).message } });
         return { error: error as Error };
       }

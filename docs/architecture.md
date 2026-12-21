@@ -65,7 +65,7 @@ The script runs from the top on every attempt. Its calls are answered from the j
 
 For a write, the journal has two entries: the intent, saved before the call leaves, and the result, saved right after. If a process dies between the two, nobody can know whether the write happened. byrote does not guess:
 
-- A tool listed under `idempotent` is called again with the same idempotency key.
+- A tool that was idempotent when it was recorded, and still is on the server the run talks to (its `idempotentHint`, or your `idempotent` list), is called again with the same idempotency key.
 - Any other write pauses the run and asks a person: `byrote approve <id>` sends it again, `byrote approve <id> --already-done` records it as done.
 
 Time and randomness are fixed per run, so a replay takes the same path. If it does not, the run stops with `NON_DETERMINISM`.

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Byrote, pinTools, ZERO_USAGE, type Json, type Run, type Trace } from "./api.js";
+import { Byrote, pinTools, ZERO_USAGE, type Json, type Run, type ToolDef, type Trace } from "./api.js";
 import { buildModule, toolTypes } from "../src/compile/bundle.js";
 import { DATABASES, PG, tenant, until } from "./helpers.js";
 
@@ -21,14 +21,14 @@ export default async function run(_: InputOf<typeof inputSchema>, { tools }: Wor
 `;
 
 /** A real project on disk, run through the real CLI in its own process, then killed with SIGKILL. */
-async function project(database: "sqlite" | "postgres", write: "append" | "upsert") {
+async function project(database: "sqlite" | "postgres", write: "append" | "upsert", recorded: (tools: ToolDef[]) => ToolDef[] = (tools) => tools) {
   const dir = mkdtempSync(join(tmpdir(), "byrote-crash-"));
   writeFileSync(join(dir, "byrote.config.json"), JSON.stringify({
     tenant: tenant(), ...(database === "postgres" ? { database: PG } : {}),
     mcpServers: { slow: { command: process.execPath, args: [server, dir] } }, policy: { rules: [{ tool: "*", effect: "allow" }] },
   }));
   const app = await Byrote.open({ root: dir });
-  const tools = (await app.tools()).tools();
+  const tools = recorded((await app.tools()).tools());
   const trace: Trace = {
     id: "trc_crash", name: "crash", task: "Three writes, each followed by a read", source: "test", model: "test", startedAt: Date.now(), durationMs: 1, usage: ZERO_USAGE, costUsd: 0, turns: 1, finalText: "", tools,
     calls: [1, 2, 3].flatMap((n, i) => [
@@ -90,6 +90,14 @@ describe.each(DATABASES)("kill -9 on %s", (database) => {
     const approval = resumed.stdout.match(/apr_\w+/)![0];
     expect(p.cli("approve", approval, "--by", "Ada", "--already-done", "--output", '{"n":2}').stdout).toContain("done in");
     expect(p.writes()).toEqual([1, 2, 3]);
+  });
+
+  it("in the middle of a write that only the recording calls idempotent: a person is asked all the same", async () => {
+    const p = await project(database, "append", (tools) => tools.map((tool) => (tool.name === "slow.append" ? { ...tool, idempotent: true } : tool)));
+    const id = await p.killAt("append-2");
+    expect(p.writes()).toEqual([1, 2]);
+    expect(p.cli("resume", id).stdout).toContain("Did slow.append happen?");
+    expect(p.writes()).toEqual([1, 2]);
   });
 
   it("in the middle of an idempotent write: it is retried with the same key", async () => {

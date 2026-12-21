@@ -155,6 +155,7 @@ function repinTools(pinned: PinnedTool[], transport: ToolTransport, steps: Step[
     return {
       ...tool,
       effect: effectHere(tool.effect, now),
+      idempotent: tool.idempotent && now?.idempotent !== false,
       ...(now ? { inputSchema: now.inputSchema, schemaHash: schemaHash(now) } : {}),
       // The new shape joins the old one: both are legitimate until someone says otherwise.
       ...(drifted.length ? { outputSchema: { anyOf: [tool.outputSchema, inferSchema(drifted)] } } : {}),

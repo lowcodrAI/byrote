@@ -50,6 +50,8 @@ If a process dies after sending a write and before saving the answer, byrote ask
 
 The key is sent as `_meta["byrote/idempotencyKey"]`. It is the same for every retry of a step. Only list a tool whose server really uses it.
 
+A recording does not decide this either. A write is retried only when the recording and the server you run against both call it idempotent: the server through `idempotentHint`, or you through this list. A recording file that says so by itself changes nothing, and a person is asked.
+
 ## Why there is no way around it
 
 The transport takes a permit along with each call. A permit is valid once, for one tool and one set of arguments, and only `authorize()` can create it. `test/policy.test.ts` checks that forged, reused and mismatched permits are refused, and that no other file in the source can reach a tool server.

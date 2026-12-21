@@ -39,7 +39,7 @@
 | `byrote approvals` | Everything waiting for a person |
 | `byrote runs [workflow]` | Recent runs |
 | `byrote timeline <run> [--json]` | Every step of a run, with timing and cost |
-| `byrote receipt <workflow> [--json]` | Agent run vs compiled runs: time, tokens, dollars |
+| `byrote receipt <workflow> [--json\|--markdown]` | Compare time, tokens, tool calls and cost. Use `--markdown` for a table and notes to paste into a pull request. |
 | `byrote resume <run>` | Continue a run whose process died |
 | `byrote prune [--days 30]` | Delete old runs and unused recordings. Versions are kept |
 

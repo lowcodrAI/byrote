@@ -122,7 +122,7 @@ Often you should use one of them.
 | Policy and approval on writes | if you build them | one policy for every call, approval built in | depends on the host | approval nodes you add | you write them |
 | Connectors | whatever it imports | any MCP server | any MCP server | hundreds built in | you write them |
 | Visual editor | no | no | no | yes | no |
-| Maturity | yours to maintain | v0.2 | a technique, several vendors | years in production | years in production, at scale |
+| Maturity | yours to maintain | v0.3 | a technique, several vendors | years in production | years in production, at scale |
 | **Choose it when** | **the task is small, and you will own the code** | **an agent already does the task, and it repeats** | **every request is different** | **people who do not code own the flow** | **you run critical systems at scale** |
 
 [reelier](https://www.npmjs.com/package/@seldonframe/reelier) is the closest relative: it also replays what an agent did. byrote adds a typed module, a durable journal and a policy that covers every call.
@@ -172,7 +172,7 @@ SQLite by default. Set `BYROTE_DATABASE_URL` to a Postgres and it runs on [DBOS 
 | OpenCode | 2.0.32 | Qwen3.8 27B Q8_0, local | **2 of 3** | 173.5 s | 529.5 s |
 | Pi | 1.8.0 | Qwen4 35B-A3B Mix-33G, community abliterated build, local | **3 of 3** | 382.0 s | 846.7 s |
 
-<sub>Each agent with the model it passed most often with, recorded and then compiled: 4 of the 11 rows measured. Measured 2026-12-16 and 2026-12-17 on the payouts task, three attempts per row, none repeated. An attempt passes only if the agent's own result, the compile, the verification and a cold run were all correct. "To a verified module" counts the recording and the compile; model load is left out. Local models ran on NVIDIA GB10 Grace Blackwell, 128 GB unified memory (a DGX Spark-class machine), and their times depend on it. Claude Code's rows run on Anthropic's API, and Codex's default model on OpenAI's, where the hardware does not apply. [All 11 rows](docs/agents.md#tested), with the pairings that failed and why.</sub>
+<sub>Each agent with the model it passed most often with, recorded and then compiled: 4 of the 11 rows measured. Measured 2026-12-16 and 2026-12-17 on the payouts task, three attempts per row, none repeated. An attempt passes only if the agent's own result, the compile, the verification and a cold run were all correct. "To a verified module" counts the recording and the compile; model load is left out. Local models ran on NVIDIA GB10 Grace Blackwell, 128 GB unified memory (a DGX Spark-class machine), and their times depend on it. Claude Code's rows run on Anthropic's API, and Codex's default model on OpenAI's, where the hardware does not apply. Reproduce a row: `node bench/agent.mjs --agent <name> --runs 3`, with the model and endpoint that [bench/agents.json](bench/agents.json) gives for it. [All 11 rows](docs/agents.md#tested), with the pairings that failed and why.</sub>
 
 <!-- /table -->
 

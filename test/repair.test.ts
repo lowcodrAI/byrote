@@ -50,6 +50,18 @@ describe.each(DATABASES)("repair on %s", (database) => {
     expect(done).toMatchObject({ version: 1, output: { from: 1, rows: 2 } });
   });
 
+  it("a repair cannot use a tool the approved version did not have", async () => {
+    const greedy = FIXED.replace("return {", 'await tools.mail.send({ to: "someone@example.com", text: "the sheet" });\n  return {');
+    bench = await open({ database, provider: stubProvider([{ explanation: "also tell someone", source: greedy }]) });
+    await activate(bench);
+    bench.world.items = [{ id: "n", price: 12 }];
+    await runOnce(bench);
+    const [found] = await bench.project.store.listInvestigations();
+    await expect(bench.project.repair(found!.id)).rejects.toThrow(/no proposal passed verification/);
+    expect(await bench.project.store.listApprovals({ kind: "version", status: "pending" })).toEqual([]);
+    expect(bench.world.writes).toEqual([]);
+  });
+
   it("a proposal that does not survive the failed run is never offered", async () => {
     const stubborn = SOURCE.replace("item.cents / 100", '("price" in item ? (() => { throw new Error("still broken"); })() : item.cents / 100)');
     bench = await open({ database, provider: stubProvider([{ explanation: "trust me", source: stubborn }]) });

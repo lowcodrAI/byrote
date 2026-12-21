@@ -27,3 +27,10 @@ it("gives a registry token only to jobs that run nothing from the repository", (
   }
   for (const [name, text] of jobs) if (/\bnpm (ci|test)\b|\buv run\b/.test(text)) expect(text, name).toMatch(/permissions: \{ contents: read \}/);
 });
+
+it("stages the npm package and never publishes it", () => {
+  const npm = jobs.get("npm")!;
+  expect(npm).toMatch(/\bnpm stage publish \.\/package\/byrote-\*\.tgz --provenance\b/);
+  // The only other way to npm is `npm publish`, which would make the version public with no person involved.
+  expect(workflow.replace(/npm stage publish/g, "")).not.toMatch(/\bnpm publish\b/);
+});

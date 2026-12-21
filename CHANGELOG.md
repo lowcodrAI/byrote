@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Security: whether a tool reads or writes is taken from its server, never from a recording alone. A recording file that called a write tool a read made `byrote verify` send that call for real during its dry run, showed the approver no writes, and let a run make the call without asking, under a policy that asks before every write. It affects 0.3.0 and earlier, for anyone who imports a recording file that someone else wrote. Verification now fails before it sends anything, a run stops before its first call with `SCHEMA_DRIFT`, and a repair cannot pin the tool as a read again. If you imported a recording you did not make, verify that workflow again with this version.
+- `byrote import` checks a recording file against the version 1 format and refuses a field of the wrong kind, which used to be stored and break `byrote receipt` later. It redacts the file again as it stores it, since a file from another tool may hold credentials. A later version is refused even when it has no `calls`. `Byrote.importRecording()` does the same for the library.
+- `byrote receipt --markdown` prints the name of the workflow and of the model as code, so a name from someone else's recording cannot become a link, an image or a mention where the receipt is pasted.
+- Fixed: `byrote run sync | head -1` exited `0` for a run that was waiting for a person. A command now goes on after its reader has left and exits with its own code. `serve`, `server`, `mcp` and `proxy` still stop.
+- Fixed: a flag that is not JSON, a file that cannot be read, and a `--days`, `--version` or `--port` that is not a number are usage errors, with the reason and exit `2`. They ended in a stack trace and exit `1`, and `byrote prune --days abc` deleted nothing and exited `0`.
+- Docs: the threat model says what verification does not show: it does not replay an `agent()` step, and a repair may make writes past the point where the failed run stopped. It lists a recording file from someone else among what is not trusted. The exit code table says when `byrote reject` exits `0` and when `1`.
+
 ## 0.3.0, 2026-12-21
 
 - Changed: exit codes say what happened. `byrote run`, `resume` and `approve` exit `3` when the run stopped to wait for a person; it was `0`, the same as a completed run. A command that could not start, for a usage or configuration error, exits `2`; it was `1`. `1` is a failure: a failed run, a version that did not verify. The codes are in the command line reference. A script that treats every code but `0` as a failure now stops at a run that waits for an approval: have it check for `3`.

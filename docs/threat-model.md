@@ -16,6 +16,7 @@ What byrote protects, from whom, and where it stops.
 | The generated module | a model wrote it, from data anyone may have put in a ticket or an invoice |
 | Tool output | same reason: it can carry instructions |
 | The agent being recorded | it decides which calls to make |
+| A recording file from someone else | it says which calls were made, and which of its tools only read |
 | An agent connected to `byrote mcp` | it may be talked into anything |
 | Whoever can reach the webhook port | it is a network port |
 
@@ -31,10 +32,12 @@ Trusted: your config file, your database, the machine byrote runs on, and the MC
 | A crash repeats a write | Intent before, result after, and a person when it is in doubt | `test/crash.test.ts` |
 | The module hard-codes the recorded answer | The source data is changed and the writes have to follow | `test/verify.test.ts` |
 | The version is altered after approval | The approval is for a content hash, checked on every load | `test/runtime.test.ts` |
-| A tool changes under an approved version | Input schemas are pinned, read results are checked against the recorded shape | `test/runtime.test.ts` |
-| A repair asks for more power | A repair can never add a tool | `test/runtime.test.ts` |
+| A tool changes under an approved version | Its input schema is pinned, and so is whether it only reads. A read result that lacks a recorded field, or has it as another type, stops the run. A field that was added does not | `test/runtime.test.ts`, `test/effect-from-server.test.ts` |
+| A recording file calls a write a read | Read or write is the server's to say, never the recording's. Verification fails before it sends anything, and a run stops before its first call | `test/effect-from-server.test.ts` |
+| A recording file holds a field of the wrong kind, a credential, or a name that is Markdown | `byrote import` checks the file against the format and redacts it again. The Markdown receipt prints names as code | `test/recording-file.test.ts`, `test/receipt-markdown.test.ts` |
+| A repair asks for more power | A repair can never add a tool, and it cannot turn a tool that writes into one that reads | `test/repair.test.ts`, `test/effect-from-server.test.ts` |
 | A forged or replayed webhook | HMAC over timestamp and body, a five-minute window, and a dedupe key | `test/triggers.test.ts` |
-| Secrets end up in a recording | Known credential shapes and field names are redacted before anything is stored | `test/units.test.ts` |
+| Secrets end up in a recording | Known credential shapes and field names are redacted before anything is stored, in a recording made here and in a file that is imported | `test/units.test.ts`, `test/recording-file.test.ts` |
 | An agent approves its own work over MCP | No MCP tool approves, rejects, activates, exposes or edits the policy | `test/toolbox.test.ts` |
 
 ## Prompt injection
@@ -43,8 +46,8 @@ Tool output is text that someone else wrote: a ticket, an invoice, a commit mess
 
 | Stage | Who reads the line | What it could do | What stops it | Test |
 | --- | --- | --- | --- | --- |
-| Recording | the agent | make a call the task never asked for | The policy applies while recording: a write it asks about waits for the person who is watching, and an agent recording over MCP cannot answer for them. Every call is in the recording, and `approve` prints the recorded writes before it asks | `test/policy.test.ts`, `test/toolbox.test.ts` |
-| Compiling, repairing | the model that writes the module | write a module that makes one more call | Verification replays the module against the recording. A read that is not in the recording fails it, and so does one write more or fewer than the agent made. A repair can never add a tool | `test/verify.test.ts`, `test/runtime.test.ts` |
+| Recording | the agent | make a call the task never asked for | The policy applies while recording: a write it asks about waits for the person who is watching, and an agent recording over MCP cannot answer for them. Every call is in the recording, and `approve` prints the calls of the workflow's first recording, reads and writes, before it asks | `test/policy.test.ts`, `test/toolbox.test.ts` |
+| Compiling, repairing | the model that writes the module | write a module that makes one more call | Verification replays the module against each recording. A read that is not in the recording fails it, and so does one write more or fewer than the agent made. Two things it does not show. It does not replay an `agent()` step, so a module that gained one still passes, and what that step calls is decided when it runs: see the last row. And a repair is held to the run that failed, which shows only the start of the job: it has to make that run's writes again and may make more, which the report counts. A person approves every version, and a repair can never add a tool | `test/verify.test.ts`, `test/repair.test.ts` |
 | A compiled run | no model | nothing new | The module is code that a person approved by its hash. The line is a value in that code: the module can copy it into a write it already makes. It cannot add a call, and it cannot reach a tool the version was not granted | `test/runtime.test.ts`, `test/policy.test.ts` |
 | An `llm()` step | a model, once | change that step's answer | The model is given no tools, it is told that the input is data, and its answer has to match the step's JSON Schema. It can pick the wrong category. It cannot make a call | `test/runtime.test.ts` |
 | An `agent()` step, the agent fallback | a full agent | make any call the version was granted | Only the tools of the approved version, each call under the policy. In the fallback, a write that would need a person is refused. The fallback is off by default | `test/policy.test.ts`, `test/fallback.test.ts` |

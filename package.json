@@ -93,5 +93,10 @@
     "sharp": "^0.35.6",
     "vitepress": "^1.6.4",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "vitepress": {
+      "vite": "^6.4.6"
+    }
   }
 }

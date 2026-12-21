@@ -64,7 +64,7 @@ A repeated write is caught only when the tool and its arguments match a write in
 
 | Code | Meaning |
 | --- | --- |
-| `SCHEMA_DRIFT` | a tool changed its input schema, or is gone. Stopped before the first call |
+| `SCHEMA_DRIFT` | a tool changed its input schema, is gone, or writes where the version was compiled as read-only. Stopped before the first call |
 | `OUTPUT_DRIFT` | a read returned a result that lacks a recorded field, or has it as another type. An added field is not drift |
 | `TOOL_ERROR` | the tool answered with an error |
 | `TOOL_UNAVAILABLE` | the server could not be reached after three tries |

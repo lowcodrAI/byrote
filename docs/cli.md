@@ -68,8 +68,12 @@
 | Code | Meaning |
 | --- | --- |
 | `0` | Done. For `run`, `resume` and an `approve` that lets a run go on: the run completed |
-| `1` | It failed: a run failed, a version did not verify, a `doctor` check failed, a person said no, or what you named does not exist |
-| `2` | The command could not start: an unknown command or option, a missing argument, or a configuration that cannot be used |
+| `1` | It failed: a run failed, a version did not verify, a `doctor` check failed, you answered no to a question it asked, or the workflow, run or recording you named does not exist |
+| `2` | The command could not start: an unknown command or option, a missing argument, a value that is not the number or the JSON it should be, a file that cannot be read, or a configuration that cannot be used |
 | `3` | A run stopped to wait for a person: an approval, or a write whose result is unknown. Nothing failed, and nothing is retried. Decide it with `byrote approve`. Running the command again starts another run |
 
 In a script or a CI job, treat `3` as "not finished yet", not as an error to retry.
+
+`byrote reject` exits `0` once the rejection is stored. Rejecting a call that a run was waiting on ends that run, so that exits `1`.
+
+The code does not depend on who reads the output. In `byrote run sync | head -1` the run goes on after `head` has left, and `byrote` still exits `3` if it waits. Your shell reports that code with `set -o pipefail`.

@@ -40,6 +40,36 @@ const need = (value: string | undefined, what: string): string => {
   return value;
 };
 
+/** JSON a person typed, in a flag or in a file. A slip in it is theirs to fix: a usage error that says where, not a stack trace. */
+const jsonOf = (text: string, what: string): Json => {
+  try {
+    return JSON.parse(text) as Json;
+  } catch (error) {
+    throw new ByroteError("CONFIG", `${what} is not JSON: ${(error as Error).message}`);
+  }
+};
+
+/** A file a person named. */
+const readText = (path: string, what: string): string => {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    throw new ByroteError("CONFIG", `cannot read ${what} ${path}: ${code === "ENOENT" ? "there is no such file" : code === "EISDIR" ? "it is a folder" : (error as Error).message}`);
+  }
+};
+
+/** A number a person typed. `Number("abc")` is NaN, and NaN days of retention deletes nothing without saying so. */
+const numberOf = (value: string | boolean | undefined, what: string, { whole = true, min = 0, max = Number.MAX_SAFE_INTEGER } = {}): number => {
+  // Digits only: Number() also reads "0x10", "1e3" and " 7 ", and a person who typed one of those meant something else.
+  const n = typeof value === "string" && /^\d+(\.\d+)?$/.test(value) ? Number(value) : Number.NaN;
+  if (!Number.isFinite(n) || (whole && !Number.isInteger(n)) || n < min || n > max) {
+    throw new ByroteError("CONFIG", `${what} takes ${whole ? "a whole number" : "a number"} of ${min} or more${max === Number.MAX_SAFE_INTEGER ? "" : `, up to ${max}`}, not ${JSON.stringify(value)}`);
+  }
+  return n;
+};
+const PORT = { max: 65_535 };
+
 /** Which agent or API does the thinking. Without it: the config, or the first agent CLI found. */
 const AGENT_FLAGS: Options = { agent: { type: "string" }, model: { type: "string" } };
 type Flags = Record<string, string | boolean | undefined>;
@@ -99,7 +129,7 @@ const commands: Record<string, Command> = {
     about: "Add a recording: a trace.json from byrote export, or (experimental) a Claude Code session file",
     options: { name: { type: "string" }, task: { type: "string" }, "allow-other-tools": { type: "boolean" } },
     run: ([file], flags) => withProject(async (project) => {
-      const text = readFileSync(need(file, "a file: a trace.json, or a Claude Code session (~/.claude/projects/<folder>/<session>.jsonl)"), "utf8");
+      const text = readText(need(file, "a file: a trace.json, or a Claude Code session (~/.claude/projects/<folder>/<session>.jsonl)"), "the file");
       const exported = readRecordingFile(text);
       if (exported) {
         const trace = { ...exported, ...(flags.name ? { name: flags.name as string } : {}), id: newId("trc") };
@@ -214,7 +244,7 @@ const commands: Record<string, Command> = {
     options: { version: { type: "string" }, offline: { type: "boolean" } },
     run: ([name], flags) => withProject(async (project) => {
       const workflow = need(name, "a workflow");
-      const version = await project.version(workflow, flags.version ? Number(flags.version) : undefined);
+      const version = await project.version(workflow, flags.version === undefined ? undefined : numberOf(flags.version, "--version", { min: 1 }));
       title("verify", `${workflow} v${version.version} · no model grades this`);
       const { report, approvalId } = await project.verify(workflow, { version: version.version, live: !flags.offline, onCheck: checkLine });
       return showVerdict(project, report, approvalId);
@@ -250,7 +280,7 @@ const commands: Record<string, Command> = {
     run: ([name], flags) => withProject(async (project) => {
       const workflow = need(name, "a workflow");
       const runtime = await project.runtime();
-      const started = await runtime.start(workflow, flags.input ? (JSON.parse(flags.input as string) as Json) : {});
+      const started = await runtime.start(workflow, flags.input === undefined ? {} : jsonOf(flags.input as string, "--input"));
       if (!flags.json) title("run", `${workflow} v${started.version} · ${started.id}`);
       return finish(project, started.id, flags.json === true, true);
     }),
@@ -341,7 +371,10 @@ const commands: Record<string, Command> = {
     usage: "diff <workflow> <from> <to>",
     about: "Compare two versions",
     run: ([name, from, to]) => withProject(async (project) => {
-      const [a, b] = await Promise.all([from, to].map((n) => project.store.getVersion(need(name, "a workflow"), Number(need(n, "two versions")))));
+      const workflow = need(name, "a workflow");
+      // Read both numbers before either version is fetched: a slip in the second must not leave the first fetch unwatched.
+      const versions = [from, to].map((n) => numberOf(need(n, "two versions"), "a version", { min: 1 }));
+      const [a, b] = await Promise.all(versions.map((n) => project.store.getVersion(workflow, n)));
       say(unifiedDiff(a!.source, b!.source) || "No difference.");
     }),
   },
@@ -354,7 +387,7 @@ const commands: Record<string, Command> = {
       const worker = await project.worker((event) => say(`${ink.dim(new Date().toISOString())} ${event.type === "error" ? ink.fail(event.type) : event.type} ${[event.workflow, event.runId, event.message].filter(Boolean).join(" · ")}`));
       // This machine only, unless told otherwise: the webhook port takes requests from whoever can reach it.
       const host = listenHost(flags.host as string | undefined, process.env);
-      const port = await worker.start(Number(flags.port ?? 8321), host);
+      const port = await worker.start(flags.port === undefined ? 8321 : numberOf(flags.port, "--port", PORT), host);
       say(`byrote is serving ${ink.bold(project.config.tenant)} on ${host.includes(":") ? `[${host}]` : host}:${port} ${ink.dim(`(${project.store.db.dialect})`)}`);
       await new Promise<void>((resolve) => {
         process.once("SIGINT", resolve);
@@ -376,7 +409,7 @@ const commands: Record<string, Command> = {
       }
       const { startPlatformServer } = await import("../platform/start.js");
       const started = await startPlatformServer({
-        env: process.env, port: Number(flags.port ?? process.env.PORT ?? 8321), ...(flags.host ? { host: flags.host as string } : {}), log: say,
+        env: process.env, port: flags.port !== undefined ? numberOf(flags.port, "--port", PORT) : process.env.PORT !== undefined ? numberOf(process.env.PORT, "PORT", PORT) : 8321, ...(flags.host ? { host: flags.host as string } : {}), log: say,
       });
       await new Promise<void>((resolve) => {
         process.once("SIGINT", resolve);
@@ -430,7 +463,7 @@ const commands: Record<string, Command> = {
     usage: "show <workflow> [--version <n>]",
     about: "Print a version's source",
     options: { version: { type: "string" } },
-    run: ([name], flags) => withProject(async (project) => say((await project.version(need(name, "a workflow"), flags.version ? Number(flags.version) : undefined)).source.trimEnd())),
+    run: ([name], flags) => withProject(async (project) => say((await project.version(need(name, "a workflow"), flags.version === undefined ? undefined : numberOf(flags.version, "--version", { min: 1 }))).source.trimEnd())),
   },
   export: {
     usage: "export <recording>",
@@ -442,7 +475,7 @@ const commands: Record<string, Command> = {
     about: "Delete old runs and unused recordings. Versions are kept",
     options: { days: { type: "string" } },
     run: (_, flags) => withProject(async (project) => {
-      const removed = await (await project.runtime()).prune(flags.days ? Number(flags.days) : project.config.retentionDays);
+      const removed = await (await project.runtime()).prune(flags.days === undefined ? project.config.retentionDays : numberOf(flags.days, "--days", { whole: false }));
       say(`Deleted ${removed.runs} runs, ${removed.steps} steps, ${removed.traces} recordings.`);
     }),
   },
@@ -617,7 +650,7 @@ async function decide(ref: string, approved: boolean, flags: Flags): Promise<num
       if (process.stdin.isTTY && !flags.yes && !(await confirm(`Activate ${approval.workflow} v${approval.version}?`))) return 1;
     }
     const response: Json | undefined = flags["already-done"]
-      ? { alreadyDone: true, ...(flags.output ? { output: JSON.parse(flags.output as string) as Json } : {}) }
+      ? { alreadyDone: true, ...(flags.output === undefined ? {} : { output: jsonOf(flags.output as string, "--output") }) }
       : undefined;
     const decided = await project.decide(approval.id, {
       approved, by: person(flags), ...(flags.note ? { note: flags.note as string } : {}), ...(response ? { response } : {}),
@@ -717,7 +750,7 @@ function showApproval(approval: Approval): void {
 function readTrigger(flags: Flags): Trigger | null {
   if (flags.cron) return { type: "cron", schedule: flags.cron as string, ...(flags.timezone ? { timezone: flags.timezone as string } : {}) };
   if (flags.webhook) return { type: "webhook", path: flags.webhook as string, secretEnv: "BYROTE_WEBHOOK_SECRET" };
-  if (flags.trigger) return JSON.parse(readFileSync(flags.trigger as string, "utf8")) as Trigger;
+  if (flags.trigger) return jsonOf(readText(flags.trigger as string, "the trigger file"), flags.trigger as string) as unknown as Trigger;
   return null;
 }
 

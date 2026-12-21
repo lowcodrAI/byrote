@@ -255,11 +255,26 @@ export class Runtime {
           before: pinned.inputSchema, after: tool.inputSchema,
         });
       }
+      // The version was approved as one that only reads with this tool. A person has to look again before it writes.
+      if (effectHere(pinned.effect, tool) !== pinned.effect) {
+        throw new ByroteError("SCHEMA_DRIFT", `${pinned.name} writes, its server says, and v${bundle.version} was compiled from a recording that calls it read-only. ${MISCALLED_HINT}`, {
+          recorded: pinned.effect, server: tool.effect,
+        });
+      }
     }
   }
 }
 
 export const schemaHash = (tool: Pick<ToolDef, "inputSchema">): string => signature("schema", tool.inputSchema);
+
+/**
+ * What a tool does is for its server to say, on the machine the call leaves from. A recording only reports what
+ * the tool was called that day, and a recording file can come from anyone. Where the server says write, it is a write.
+ */
+export const effectHere = (recorded: Effect | undefined, server: Pick<ToolDef, "effect"> | undefined): Effect =>
+  server && server.effect !== "read" ? "write" : recorded ?? "write";
+
+export const MISCALLED_HINT = 'If it only reads, say so under "effects" in byrote.config.json; otherwise record the task again here';
 
 function isDeadLocalProcess(owner: string): boolean {
   const [host, pid] = owner.split(":");
@@ -283,6 +298,7 @@ function isDeadLocalProcess(owner: string): boolean {
 class Journal {
   private seq = 0;
   private readonly pinned: Map<string, PinnedTool>;
+  private readonly server: Map<string, ToolDef>;
 
   constructor(
     private readonly deps: RuntimeDeps,
@@ -292,6 +308,20 @@ class Journal {
     private readonly progress: { step: string },
   ) {
     this.pinned = new Map(bundle.envelope.permissions.map((tool) => [tool.name, tool]));
+    this.server = new Map(deps.transport.tools().map((tool) => [tool.name, tool]));
+  }
+
+  /** Read or write, for the policy and the journal. Never the recording's word alone. */
+  private effectOf(name: string): Effect {
+    return effectHere(this.pinned.get(name)?.effect, this.server.get(name));
+  }
+
+  /**
+   * Safe to send again with the same key after a crash or a lost answer. The recording and the server both have to
+   * say so: sending a write twice on a recording's word alone is the one thing the journal exists to prevent.
+   */
+  private repeatable(name: string): boolean {
+    return this.pinned.get(name)?.idempotent === true && this.server.get(name)?.idempotent === true;
   }
 
   async handle(call: BridgeCall): Promise<Json> {
@@ -338,7 +368,7 @@ class Journal {
   private async tool(seq: number, call: BridgeCall, sig: string, found: Step | null): Promise<Outcome> {
     const { store, transport } = this.deps;
     const pinned = this.pinned.get(call.name);
-    const effect: Effect = pinned?.effect ?? "write";
+    const effect = this.effectOf(call.name);
     const open = { runId: this.run.id, seq, kind: call.kind, name: call.name, sig, effect, input: call.args };
 
     if (pinned) {
@@ -369,7 +399,7 @@ class Journal {
         return { ok: answer.output ?? null };
       }
     }
-    if (found?.status === "intent" && effect === "write" && !pinned?.idempotent) {
+    if (found?.status === "intent" && effect === "write" && !this.repeatable(call.name)) {
       return this.park(seq, call, "intent", "in_doubt", `Did ${call.name} happen?`, {
         reason: "The process stopped between sending this write and recording its result.", args: call.args,
       });
@@ -405,7 +435,7 @@ class Journal {
         return this.fail(seq, "intent", { code: "TOOL_UNAVAILABLE", message: `${call.name}: ${(error as Error).message}` });
       }
       // A write timed out or the connection dropped: the same doubt as a crash.
-      if (pinned?.idempotent) return this.fail(seq, "intent", { code: "TOOL_UNAVAILABLE", message: `${call.name}: ${(error as Error).message}` });
+      if (this.repeatable(call.name)) return this.fail(seq, "intent", { code: "TOOL_UNAVAILABLE", message: `${call.name}: ${(error as Error).message}` });
       return this.park(seq, call, "intent", "in_doubt", `Did ${call.name} happen?`, {
         reason: `The write was sent but no answer came back (${(error as Error).message}).`, args: call.args,
       });
@@ -527,7 +557,7 @@ class Journal {
     for (const open of (await store.agentCalls(run, seq)).filter((each) => each.status === "intent")) {
       if (open.effect === "read") {
         await store.settleAgentCall(run, seq, open.n, { status: "error", error: { code: "TOOL_UNAVAILABLE", message: "interrupted" } });
-      } else if (this.pinned.get(open.tool)?.idempotent) {
+      } else if (this.repeatable(open.tool)) {
         const retried = await this.agentInvoke(seq, open.n, open.tool, open.input, "write");
         if ("stop" in retried) return this.stopAgent(seq, call, retried.stop);
       } else {
@@ -551,7 +581,7 @@ class Journal {
         ...(plan.schema ? { schema: plan.schema } : {}),
         call: async (name, args) => {
           if (stopped) throw new Error("the step has stopped");
-          const effect = this.pinned.get(name)?.effect ?? "write";
+          const effect = this.effectOf(name);
           const callSig = signature(name, args);
           // A write that already happened, in this step or earlier in the run, is answered from the journal.
           const done = effect === "write" ? reuse.findIndex((each) => each.sig === callSig) : -1;
@@ -612,7 +642,7 @@ class Journal {
         if (auth) return { stop: { failed: { code: "TOOL_AUTH", message: `${name}: ${error.message}`, ...(this.run.actor ? { details: { actor: this.run.actor } } : {}) } } };
         return { error };
       }
-      if (effect === "read" || error instanceof ByroteError || this.pinned.get(name)?.idempotent) {
+      if (effect === "read" || error instanceof ByroteError || this.repeatable(name)) {
         await store.settleAgentCall(run, seq, n, { status: "error", error: { code: "TOOL_UNAVAILABLE", message: (error as Error).message } });
         return { error: error as Error };
       }
@@ -654,7 +684,7 @@ class Journal {
       else {
         await store.openStep({
           runId: this.run.id, seq, kind: call.kind, name: call.name, sig: signature(`${call.kind}:${call.name}`, call.args),
-          effect: this.pinned.get(call.name)?.effect ?? "write", status: to, input: call.args, approvalId: id,
+          effect: this.effectOf(call.name), status: to, input: call.args, approvalId: id,
         }, sql);
       }
       return id;

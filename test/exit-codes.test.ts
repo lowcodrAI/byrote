@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +33,48 @@ describe("exit codes", () => {
     expect(again.stderr).toContain("already exists");
     expect(byrote(cwd, "server").status).toBe(2);
   });
+
+  it("2, with the reason and no stack trace, for a value or a file that cannot be read", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "byrote-exit-"));
+    expect(byrote(cwd, "init").status).toBe(0);
+    const cases: [args: string[], says: string][] = [
+      [["run", "sync", "--input", "{bad"], "--input is not JSON"],
+      [["import", join(cwd, "nowhere.json")], "there is no such file"],
+      [["import", cwd], "it is a folder"],
+      [["prune", "--days", "abc"], "--days takes a number of 0 or more"],
+      [["prune", "--days=-1"], "--days takes a number of 0 or more"],
+      [["prune", "--days", "0x10"], "--days takes a number of 0 or more"],
+      [["serve", "--port", "1e3"], "--port takes a whole number of 0 or more, up to 65535"],
+      [["show", "sync", "--version", "two"], "--version takes a whole number of 1 or more"],
+      [["diff", "sync", "1", "x"], "a version takes a whole number"],
+      [["serve", "--port", "http"], "--port takes a whole number of 0 or more, up to 65535"],
+    ];
+    for (const [args, says] of cases) {
+      const result = byrote(cwd, ...args);
+      expect(result.stderr, args.join(" ")).toContain(says);
+      expect(result.stderr, args.join(" ")).toContain("usage: byrote");
+      expect(result.stderr, args.join(" ")).not.toMatch(/^\s+at /m);
+      expect(result.status, args.join(" ")).toBe(2);
+    }
+  });
+
+  it("3 for a run that waits, also when whoever was reading the output has left", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "byrote-exit-"));
+    const { ANTHROPIC_API_KEY: _key, BYROTE_DATABASE_URL: _url, ...rest } = process.env;
+    const env = { ...rest, PATH: "/nonexistent", NO_COLOR: "1" };
+    expect(spawnSync(process.execPath, [bin, "demo", "payouts-to-sheet", "--yes"], { cwd, env, encoding: "utf8" }).status).toBe(0);
+    const dir = join(cwd, "byrote-demo", "payouts-to-sheet");
+    const config = JSON.parse(readFileSync(join(dir, "byrote.config.json"), "utf8")) as { policy: { rules: { effect: string }[] } };
+    for (const rule of config.policy.rules) rule.effect = "ask";
+    writeFileSync(join(dir, "byrote.config.json"), JSON.stringify(config));
+    expect(spawnSync(process.execPath, [bin, "run", "payouts-to-sheet"], { cwd: dir, env, encoding: "utf8" }).status).toBe(3);
+
+    // `byrote run payouts-to-sheet | head -1`, with a reader that leaves before the first line.
+    const child = spawn(process.execPath, [bin, "run", "payouts-to-sheet"], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.destroy();
+    child.stderr.destroy();
+    expect(await new Promise((resolve) => child.on("exit", resolve))).toBe(3);
+  }, 60_000);
 
   it("1 for a command that started and could not do what was asked", () => {
     const cwd = mkdtempSync(join(tmpdir(), "byrote-exit-"));

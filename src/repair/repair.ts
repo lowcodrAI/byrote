@@ -2,7 +2,7 @@ import { canonical } from "../canonical.js";
 import { toolTypes } from "../compile/bundle.js";
 import { buildIsolated } from "../compile/isolated.js";
 import { compilePrompt, SYSTEM } from "../compile/compile.js";
-import { schemaHash } from "../engine/runtime.js";
+import { effectHere, schemaHash } from "../engine/runtime.js";
 import { ByroteError } from "../errors.js";
 import { addCost, ZERO_USAGE, type LlmProvider } from "../llm/provider.js";
 import { newId } from "../canonical.js";
@@ -154,6 +154,8 @@ function repinTools(pinned: PinnedTool[], transport: ToolTransport, steps: Step[
       .map((step) => (step.error!.details as { output: Json }).output);
     return {
       ...tool,
+      effect: effectHere(tool.effect, now),
+      idempotent: tool.idempotent && now?.idempotent !== false,
       ...(now ? { inputSchema: now.inputSchema, schemaHash: schemaHash(now) } : {}),
       // The new shape joins the old one: both are legitimate until someone says otherwise.
       ...(drifted.length ? { outputSchema: { anyOf: [tool.outputSchema, inferSchema(drifted)] } } : {}),

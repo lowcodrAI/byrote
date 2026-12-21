@@ -29,6 +29,8 @@ A tool is a read only if its server says so with the MCP annotation `readOnlyHin
 { "effects": { "crm.search_*": "read" } }
 ```
 
+A recording does not decide this. It reports what a tool was on the machine that recorded, and a recording file can come from someone else. When a recording calls a tool a read and the server says it writes, `byrote verify` fails before it sends anything, and a run stops before its first call with `SCHEMA_DRIFT`.
+
 ## Ask
 
 The run pauses and the call waits in `byrote approvals`. An approval covers that one call with those exact arguments.
@@ -47,6 +49,8 @@ If a process dies after sending a write and before saving the answer, byrote ask
 ```
 
 The key is sent as `_meta["byrote/idempotencyKey"]`. It is the same for every retry of a step. Only list a tool whose server really uses it.
+
+A recording does not decide this either. A write is retried only when the recording and the server you run against both call it idempotent: the server through `idempotentHint`, or you through this list. A recording file that says so by itself changes nothing, and a person is asked.
 
 ## Why there is no way around it
 

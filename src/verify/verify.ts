@@ -1,6 +1,6 @@
 import { canonical, sha256, signature, toJson } from "../canonical.js";
 import { capLimits, type Config } from "../config.js";
-import { completeTyped, type LlmRequest } from "../engine/runtime.js";
+import { completeTyped, effectHere, MISCALLED_HINT, type LlmRequest } from "../engine/runtime.js";
 import { ByroteError, serializeError } from "../errors.js";
 import { addCost, type LlmProvider } from "../llm/provider.js";
 import type { ToolTransport } from "../mcp/transport.js";
@@ -47,6 +47,7 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
     options.onCheck?.(check);
   };
   const pinned = new Map(version.envelope.permissions.map((tool) => [tool.name, tool]));
+  const server = new Map((options.live?.tools() ?? []).map((tool) => [tool.name, tool]));
   const policy: PolicyContext = { policy: config.policy, granted: new Set(pinned.keys()), pinned: version.envelope.policy };
   const answers = new Map<string, Json>();
   let llmCostUsd: number | null = 0;
@@ -77,7 +78,8 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
           return schema ? sampleOf(schema) : "";
         }
         const tool = pinned.get(call.name);
-        const effect = tool?.effect ?? "write";
+        // Only a call that the recording and the server both call a read is ever sent.
+        const effect = opts.live ? effectHere(tool?.effect, server.get(call.name)) : tool?.effect ?? "write";
         const invalid = tool && validate(tool.inputSchema, structuredClone(call.args));
         if (invalid) throw new StepFailure(new ByroteError("TOOL_INPUT_INVALID", `${call.name}: ${invalid}`));
         const decision = authorize({ tool: call.name, args: call.args, effect }, policy);
@@ -172,7 +174,14 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
   }
 
   // 6. Today's real data, with every write simulated.
-  if (options.live) {
+  // A recording file can come from anyone, so what it calls a read is checked against the server before anything is sent.
+  const miscalled = [...pinned.values()].filter((tool) => effectHere(tool.effect, server.get(tool.name)) !== tool.effect).map((tool) => tool.name);
+  if (options.live && miscalled.length) {
+    add({
+      id: "dry-run", title: "dry run on live data, writes simulated", status: "fail",
+      detail: `SCHEMA_DRIFT: ${miscalled.join(", ")}: the recording says read-only, the server says it writes. Nothing was sent. ${MISCALLED_HINT}`,
+    });
+  } else if (options.live) {
     const input: Json = {};
     validate(version.envelope.inputSchema, input);
     const live = await attempt(() => pass(new Tape(base.calls), Date.now(), input, { live: options.live! }));

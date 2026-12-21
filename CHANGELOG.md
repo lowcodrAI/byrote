@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1, 2026-12-21
 
 - Security: whether a tool reads or writes is taken from its server, never from a recording alone. A recording file that called a write tool a read made `byrote verify` send that call for real during its dry run, showed the approver no writes, and let a run make the call without asking, under a policy that asks before every write. It affects 0.3.0 and earlier, for anyone who imports a recording file that someone else wrote. Verification against the server now fails before it sends anything. Verification without a server (`--offline`, and the check `compile` runs) cannot know and still passes; the run then stops before its first call with `SCHEMA_DRIFT`. A repair cannot pin the tool as a read again. If you imported a recording you did not make, run `byrote verify` on that workflow again with this version, against its server.
 - Security: after a crash or a lost answer, a write is sent again without asking only when its server, or your own `idempotent` list, also calls it idempotent. A recording file that marked a write idempotent was enough for it to be sent twice, and nobody was asked. It affects 0.3.0 and earlier, under the same condition. Nothing has to be done again: this is checked on every run.

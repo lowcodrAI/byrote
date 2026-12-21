@@ -132,12 +132,12 @@ Often you should use one of them.
 <p align="center"><img src="assets/fig-05-approval.png" width="520" alt="A clerk in a chrome helmet waits, hands flat on the counter, while a woman signs the sheet in front of him"></p>
 
 - [x] **One door.** Every tool call needs a single-use permit, and one function can issue it: allow, ask or deny, by tool and by argument. [A test](test/policy.test.ts) proves that nothing goes around it.
-- [x] **No write twice.** The intent is saved before a write leaves, the result right after. If a crash falls in between, byrote asks a person what happened.
+- [x] **No write twice.** The intent is saved before a write leaves, the result right after. If a crash falls in between, byrote asks a person what happened, unless the tool is idempotent.
 - [x] **No grading its own work.** The fixtures are the recording. The model that wrote the module never touches them.
 - [x] **A person decides.** A version goes live after it passes and someone approves that exact hash. Versions never change afterwards.
 - [x] **A real sandbox.** isolated-vm or QuickJS, in a child process with an empty environment (on Windows, only the path to the system folder). If neither loads, nothing runs.
 
-These five are enforced on every run. Verification is evidence of another kind: it shows that the module reproduces what was recorded, not what it does with an input no recording showed.
+These five are enforced by code: the third each time a version is verified, the others on every run. Verification is evidence of another kind: it shows that the module reproduces what was recorded, not what it does with an input no recording showed.
 
 One thing it cannot do: **tell you that the agent was right.** byrote repeats what it recorded. A wrong recording that gets approved stays wrong, so read the evidence that `approve` shows you. The [threat model](docs/threat-model.md) says where the other limits are, and what [a hostile line in a tool's output](docs/threat-model.md#prompt-injection) can and cannot do.
 

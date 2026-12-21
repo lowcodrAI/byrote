@@ -96,6 +96,26 @@ describe.each(DATABASES)("agent fallback, on %s", (database) => {
     expect(calls.filter((call) => call.error?.code === "POLICY_DENIED").map((call) => call.tool)).toEqual(["sheet.append", "mail.send"]);
   });
 
+  it("refuses a write that would need a person: the agent cannot wait for one, and nothing is sent", async () => {
+    const refusals: string[] = [];
+    const { provider } = agent(async (request) => {
+      const result = await attempt(request, "sheet.append", { id: "a", euros: 12 });
+      if ("refused" in result) refusals.push(result.refused);
+      return "Could not append: it needs a person.";
+    });
+    bench = await open({ database, provider, config: { onFailure: { "*": "agent" } } });
+    await activate(bench);
+    bench.project.config.policy.rules.unshift({ tool: "sheet.append", effect: "ask" });
+    bench.world.items = [{ id: "a", amount: 1200 }];
+
+    const run = await runOnce(bench);
+    expect(refusals).toEqual([expect.stringContaining("needs a person's approval, which an agent step cannot wait for")]);
+    expect(bench.world.writes).toEqual([]);
+    expect(run.status).not.toBe("waiting");
+    const calls = await bench.project.store.agentCalls(run.id, run.fallback!.seq);
+    expect(calls.filter((call) => call.error?.code === "POLICY_DENIED").map((call) => call.tool)).toEqual(["sheet.append"]);
+  });
+
   it("never falls back after a lost connection: the run waits for the user to reconnect", async () => {
     const { provider, seen } = agent(async () => "should not run");
     bench = await open({ database, provider, config: { onFailure: { "*": "agent" } } });

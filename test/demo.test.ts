@@ -54,7 +54,7 @@ it("receipt --markdown prints the same figures in a table, with the notes below"
   expect(result.stdout).toContain("|\n\n- compiled: workflow time of its one run\n- agent: one recorded run, ");
 
   const conflict = receipt("--json", "--markdown");
-  expect(conflict.status).toBe(1);
+  expect(conflict.status).toBe(2);
   expect(conflict.stderr).toContain("choose either --json or --markdown");
 });
 

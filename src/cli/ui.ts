@@ -84,10 +84,24 @@ export function checkLine(check: CheckResult): void {
   if (!inline) for (const line of [first, ...rest]) say(`    ${ink.dim(line)}`);
 }
 
+/**
+ * A name from a recording, as Markdown code. The receipt is pasted into pull requests, and the name of a workflow
+ * or a model can come from someone else's recording file: inside a code span Markdown reads nothing, so the name
+ * cannot become a link, an image, a mention or a line of its own. Characters that reorder or hide text are dropped.
+ */
+export function codeSpan(value: string): string {
+  const flat = String(value).replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]+/g, " ").replace(/ {2,}/g, " ").trim().slice(0, 200);
+  const longest = (flat.match(/`+/g) ?? []).reduce((most, run) => Math.max(most, run.length), 0);
+  const fence = "`".repeat(longest + 1);
+  // A span that starts or ends with a backtick needs a space there, and an empty one needs something inside.
+  const inner = flat === "" || flat.startsWith("`") || flat.endsWith("`") ? ` ${flat} ` : flat;
+  return `${fence}${inner}${fence}`;
+}
+
 /** The itemised receipt. Every figure is a stored measurement; a missing side is left out, not estimated. */
 export function receiptLines(r: Receipt, format: "text" | "markdown" = "text"): string[] {
   const markdown = format === "markdown";
-  const name = (value: string) => markdown ? value.replace(/[\r\n]+/g, " ").replace(/[\\`*_[\]<>|~]/g, "\\$&") : value;
+  const name = (value: string) => markdown ? codeSpan(value) : value;
   const note = (text: string) => markdown ? `- ${text}` : ink.dim(text);
   const row = (label: string, agent: string, compiled: string) => markdown
     ? `| ${label} | ${agent} | ${compiled} |`
@@ -107,7 +121,7 @@ export function receiptLines(r: Receipt, format: "text" | "markdown" = "text"): 
     row("time", r.agent ? ms(r.agent.durationMs) : "n/a", ms(r.compiled.medianMs)),
     row("tokens", r.agent ? count(r.agent.tokens) : "n/a", count(r.compiled.tokens)),
     row("tool calls", r.agent ? String(r.agent.toolCalls) : "n/a", String(r.compiled.toolCalls)),
-    row("llm steps", r.agent ? `${r.agent.turns} turns` : "n/a", String(r.compiled.llmSteps)),
+    row("llm steps", r.agent ? `${count(Number(r.agent.turns))} turns` : "n/a", String(r.compiled.llmSteps)),
   );
   const total = row("TOTAL", r.agent ? usd(r.agent.costUsd) : "n/a", usd(r.compiled.costUsd));
   if (markdown) lines.push(total, "");

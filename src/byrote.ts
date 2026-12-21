@@ -1,3 +1,4 @@
+import { newId } from "./canonical.js";
 import { compile, type CompileOptions, type CompileResult } from "./compile/compile.js";
 import { loadConfig, type Config, type LlmConfig } from "./config.js";
 import { dbosEngine } from "./engine/dbos-lazy.js";
@@ -8,6 +9,7 @@ import { openProvider, type LlmProvider } from "./llm/provider.js";
 import { connectServers, type ToolTransport } from "./mcp/transport.js";
 import { record, type Confirm } from "./record/recorder.js";
 import { draftCodeFirst, recordCodeFirst, sendCodeFirst, type CodeFirstDraft, type CodeFirstOptions, type SendJournal, type CodeFirstResult } from "./record/code-first.js";
+import { readRecordingFile, redactRecording } from "./record/file.js";
 import { readSession, sessionTrace } from "./record/import.js";
 import { repair, type Repair } from "./repair/repair.js";
 import { assertSandbox } from "./sandbox/host.js";
@@ -137,6 +139,18 @@ export class Byrote {
     });
     if (compiled.report.status === "passed") await this.keepRecordings(options.name, compiled.version.traceIds);
     return compiled;
+  }
+
+  /**
+   * Adds a recording from a file that `byrote export` wrote, under a new id. Null when the text is some other kind
+   * of file. The file is checked against the format and redacted again: it may come from someone else's machine.
+   */
+  async importRecording(text: string, options: { name?: string } = {}): Promise<Trace | null> {
+    const file = readRecordingFile(text);
+    if (!file) return null;
+    const trace = { ...redactRecording(file), ...(options.name ? { name: options.name } : {}), id: newId("trc") };
+    await this.store.saveTrace(trace);
+    return trace;
   }
 
   /**

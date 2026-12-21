@@ -3,9 +3,10 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ByroteError } from "../src/errors.js";
 import { readRecordingFile, RECORDING_SCHEMA, RECORDING_VERSION, toRecordingFile } from "../src/record/file.js";
+import { RECORDING_V1 } from "../src/record/schema.js";
 import { validate } from "../src/schema.js";
 import type { JsonSchema } from "../src/types.js";
-import { standardTrace, World } from "./helpers.js";
+import { open, standardTrace, World } from "./helpers.js";
 
 const root = join(import.meta.dirname, "..");
 const schema = JSON.parse(readFileSync(join(root, "protocol/recording/v1.json"), "utf8")) as JsonSchema & { $id: string };
@@ -43,8 +44,56 @@ describe("the recording file", () => {
     expect(() => readRecordingFile(text)).toThrow(/reads version 1/);
   });
 
+  it("refuses a later version even when it no longer has a list of calls", () => {
+    expect(() => readRecordingFile('{"version":2,"name":"sync","steps":[]}')).toThrow(/version 2, and this byrote reads version 1/);
+    expect(() => readRecordingFile(JSON.stringify({ $schema: RECORDING_SCHEMA.replace("v1.json", "v2.json"), version: 2 }))).toThrow(/reads version 1/);
+  });
+
+  it("checks a file against the format the package carries, which is the published one", () => {
+    expect(RECORDING_V1).toEqual(schema);
+    const good = toRecordingFile(standardTrace(new World()));
+    const bad = (change: (file: Record<string, any>) => void) => {
+      const file = structuredClone(good) as Record<string, any>;
+      change(file);
+      return () => readRecordingFile(JSON.stringify(file));
+    };
+    expect(bad((file) => { file.costUsd = "oops"; })).toThrow(/not a version 1 recording: value\.costUsd must be number,null/);
+    expect(bad((file) => { file.turns = "4 | [approve](https://example.com) |"; })).toThrow(/value\.turns must be number/);
+    expect(bad((file) => { file.calls[1].effect = "admin"; })).toThrow(/value\.calls\[\]\.effect/);
+    expect(bad((file) => { file.calls = [1, 2]; })).toThrow(/value\.calls\[\] must be object/);
+    expect(bad((file) => { delete file.tools; })).toThrow(/tools/);
+    expect(bad((file) => { file.tools[0].inputSchema = "none"; })).toThrow(/value\.tools\[\]\.inputSchema/);
+    expect(bad((file) => { file.task = { text: "x" }; })).toThrow(ByroteError);
+    // Version 1 only adds fields, so one this reader does not know is not a fault.
+    expect(bad((file) => { file.later = { added: true }; file.calls[0].note = "x"; })()).toMatchObject({ later: { added: true } });
+  });
+
+  it("writes its own version, whatever a stored recording says", () => {
+    const stored = { ...standardTrace(new World()), version: 7, $schema: "https://example.com/other.json" };
+    expect(toRecordingFile(stored)).toMatchObject({ $schema: RECORDING_SCHEMA, version: RECORDING_VERSION });
+    expect(Object.keys(toRecordingFile(stored)).slice(0, 2)).toEqual(["$schema", "version"]);
+  });
+
+  it("importing redacts what the file holds, as recording here would, and gives it a new id", async () => {
+    const bench = await open();
+    const file = toRecordingFile(standardTrace(bench.world)) as Record<string, any>;
+    file.calls[1].args = { id: "a", euros: 12, password: "hunter2-not-real", headers: { authorization: "Bearer abc.def.ghi-not-real" } };
+    file.calls[0].output = { items: [], api_key: "not-a-real-key" };
+    file.finalText = "done, used sk_live_notarealkey1234567890";
+    const imported = (await bench.project.importRecording(JSON.stringify(file), { name: "from-a-colleague" }))!;
+    expect(imported.id).not.toBe(file.id);
+    expect(imported.name).toBe("from-a-colleague");
+    const stored = JSON.stringify(await bench.project.store.getTrace(imported.id));
+    expect(stored).not.toMatch(/hunter2|abc\.def\.ghi|not-a-real-key|notarealkey/);
+    expect((await bench.project.store.getTrace(imported.id))!.calls[1]!.args).toEqual({ id: "a", euros: 12, password: "[redacted]", headers: { authorization: "[redacted]" } });
+    expect(await bench.project.importRecording('{"type":"user"}\n{"type":"assistant"}\n')).toBeNull();
+    await expect(bench.project.importRecording(JSON.stringify({ ...file, costUsd: "oops" }))).rejects.toThrow(/not a version 1 recording/);
+    await bench.project.close();
+  });
+
   it("takes anything else for some other kind of file", () => {
     expect(readRecordingFile('{"type":"user"}\n{"type":"assistant"}\n')).toBeNull();
+    expect(readRecordingFile('{"type":"user","version":"2.0.14","sessionId":"s","message":{"role":"user","content":"hi"}}')).toBeNull();
     expect(readRecordingFile("[]")).toBeNull();
     expect(readRecordingFile('{"name":"x"}')).toBeNull();
     expect(readRecordingFile('{"version":2}')).toBeNull();

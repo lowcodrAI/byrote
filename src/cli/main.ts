@@ -2,7 +2,6 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { newId } from "../canonical.js";
 import { CONFIG_FILE, llmConfig, loadConfig, type LlmConfig } from "../config.js";
 import { Byrote } from "../byrote.js";
 import { ByroteError } from "../errors.js";
@@ -10,7 +9,7 @@ import { addCost, totalInput } from "../llm/provider.js";
 import { serveStdio, serveToolset } from "../mcp/serve.js";
 import { installedAgents } from "../agents/index.js";
 import { agentAccess, INSTRUCTIONS, toolbox, toolName } from "../mcp/toolbox.js";
-import { readRecordingFile, toRecordingFile } from "../record/file.js";
+import { toRecordingFile } from "../record/file.js";
 import { Recorder } from "../record/recorder.js";
 import { unifiedDiff } from "../repair/repair.js";
 import { receipt, timeline } from "../report/report.js";
@@ -100,12 +99,8 @@ const commands: Record<string, Command> = {
     options: { name: { type: "string" }, task: { type: "string" }, "allow-other-tools": { type: "boolean" } },
     run: ([file], flags) => withProject(async (project) => {
       const text = readFileSync(need(file, "a file: a trace.json, or a Claude Code session (~/.claude/projects/<folder>/<session>.jsonl)"), "utf8");
-      const exported = readRecordingFile(text);
-      if (exported) {
-        const trace = { ...exported, ...(flags.name ? { name: flags.name as string } : {}), id: newId("trc") };
-        await project.store.saveTrace(trace);
-        return say(`Imported ${trace.name} (${trace.calls.length} calls).`);
-      }
+      const exported = await project.importRecording(text, flags.name ? { name: flags.name as string } : {});
+      if (exported) return say(`Imported ${exported.name} (${exported.calls.length} calls).`);
       const { trace, dropped } = await project.importSession(text, {
         name: need(flags.name as string | undefined, "--name for the workflow"), allowOtherTools: flags["allow-other-tools"] === true, ...(flags.task ? { task: flags.task as string } : {}),
       });

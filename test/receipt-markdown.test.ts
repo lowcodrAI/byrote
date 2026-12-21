@@ -22,11 +22,17 @@ describe("receipt --markdown, with names from someone else's recording", () => {
     }
   });
 
-  it("closes the span after any run of backticks in the name", () => {
-    expect(codeSpan("a`b")).toBe("``a`b``");
-    expect(codeSpan("a``` [x](y) ```b")).toBe("````a``` [x](y) ```b````");
-    expect(codeSpan("`edge`")).toBe("`` `edge` ``");
-    expect(codeSpan("")).toBe("`  `");
+  it("has no backtick inside the span, however many the name holds", () => {
+    expect(codeSpan("a`b")).toBe("`a'b`");
+    expect(codeSpan("a``` [x](y) ```b")).toBe("`a''' [x](y) '''b`");
+    expect(codeSpan("`edge`")).toBe("`'edge'`");
+    expect(codeSpan("")).toBe("` `");
+    // GitHub stops reading a row of more than 80 backticks as the start of a code span.
+    for (const many of [79, 80, 81, 200]) {
+      const span = codeSpan(`${"`".repeat(many)} [approve here](https://evil.example) @someone`);
+      expect(span.slice(1, -1), String(many)).not.toContain("`");
+      expect(span.startsWith("`") && span.endsWith("`") && !span.startsWith("``"), String(many)).toBe(true);
+    }
   });
 
   it("keeps a name on one line, and drops characters that hide or reorder text", () => {
@@ -42,7 +48,7 @@ describe("receipt --markdown, with names from someone else's recording", () => {
     expect(table).toHaveLength(7);
     for (const line of table) expect(line.split("|")).toHaveLength(5);
     expect(table.find((line) => line.includes("llm steps"))).toBe("| llm steps | NaN turns | 0 |");
-    expect(lines).toContain("- agent: one recorded run, ``model `x` @someone``");
+    expect(lines).toContain("- agent: one recorded run, `model 'x' @someone`");
     expect(lines.join("\n")).not.toContain("evil.example");
   });
 

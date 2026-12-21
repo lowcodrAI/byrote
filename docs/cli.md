@@ -59,7 +59,7 @@
 | `byrote list` | Workflows and their active version |
 | `byrote show <workflow> [--version <n>]` | Print a version's source |
 | `byrote export <recording>` | Print a recording as JSON: a [recording file](https://github.com/lowcodrAI/byrote/blob/main/protocol/recording/README.md), with its version |
-| `byrote import <file> [--name <name>] [--task <text>] [--allow-other-tools]` | Add a recording: a trace.json from `export`, or (experimental) a Claude Code session file. A recording file of a version this byrote does not read is refused, and so is one with a field of the wrong kind. What a file holds is redacted again as it is stored |
+| `byrote import <file> [--name <name>] [--task <text>] [--allow-other-tools]` | Add a recording: a trace.json from `export`, or (experimental) a Claude Code session file. A recording file of a version this byrote does not read is refused, and so is one with a field of the wrong kind. What a file holds is redacted again as it is stored, and a file with a control character in a name is refused |
 
 `approve`, `reject` and `expose` refuse to run when the environment says an agent started them. See the [threat model](./threat-model#where-it-stops) for what that is worth.
 

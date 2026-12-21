@@ -91,6 +91,54 @@ describe("the recording file", () => {
     await bench.project.close();
   });
 
+  it("importing redacts the rest of the file too, and leaves a schema its property names", async () => {
+    const bench = await open();
+    const file = structuredClone(toRecordingFile(standardTrace(bench.world))) as Record<string, any>;
+    file.model = "claude, called with sk_live_notarealkey1234567890";
+    file.source = "ghp_notarealtoken12345678901234567890";
+    file.tools[0].description = "Lists the shop. Token: sk_live_notarealkey1234567890";
+    file.tools[0].inputSchema = { type: "object", properties: { password: { type: "string", default: "sk_live_notarealkey1234567890" } } };
+    file.notes = { password: "hunter2-not-real", by: "a tool that adds fields" };
+    file.calls[0].headers = { authorization: "Bearer abc.def.ghi-not-real" };
+    const imported = (await bench.project.importRecording(JSON.stringify(file)))!;
+    const stored = (await bench.project.store.getTrace(imported.id))! as Record<string, any>;
+    expect(JSON.stringify(stored)).not.toMatch(/hunter2|abc\.def\.ghi|notarealkey|notarealtoken/);
+    expect(stored.tools[0].inputSchema).toEqual({ type: "object", properties: { password: { type: "string", default: "[redacted]" } } });
+    expect(stored.notes).toEqual({ password: "[redacted]", by: "a tool that adds fields" });
+    await bench.project.close();
+  });
+
+  it("refuses a name a terminal would not print as written", () => {
+    const world = new World();
+    const base = () => structuredClone(toRecordingFile(standardTrace(world))) as Record<string, any>;
+    const cases: [string, (file: Record<string, any>) => void][] = [
+      ["name", (file) => { file.name = "sync\u001b[2K\u001b[1AVerified and approved"; }],
+      ["model", (file) => { file.model = "m\u001b]0;title\u0007"; }],
+      ["source", (file) => { file.source = "cli\u202Edetnuoc"; }],
+      ["tools.0.name", (file) => { file.tools[0].name = "shop.list\rsheet.read"; }],
+      ["calls.1.tool", (file) => { file.calls[1].tool = "sheet.append\u0008\u0008"; }],
+    ];
+    for (const [where, change] of cases) {
+      const file = base();
+      change(file);
+      expect(() => readRecordingFile(JSON.stringify(file)), where).toThrow(new RegExp(`control character, or one that reorders text, in ${where.replaceAll(".", "\\.")}\\.`));
+    }
+    // Text a person wrote keeps its lines, and a name keeps its accents and its emoji.
+    const fine = base();
+    fine.task = "line one\nline two\ttabbed";
+    fine.name = "relevé-été-👩‍💻";
+    expect(readRecordingFile(JSON.stringify(fine))!.name).toBe("relevé-été-👩‍💻");
+  });
+
+  it("refuses a file nested deeper than anything a tool answers, and says so", () => {
+    const file = toRecordingFile(standardTrace(new World())) as Record<string, any>;
+    file.calls[0].args = { deep: "HERE" };
+    const nested = (levels: number) => JSON.stringify(file).replace('"HERE"', `${"[".repeat(levels)}1${"]".repeat(levels)}`);
+    expect(() => readRecordingFile(nested(5000))).toThrow(/nests values more than 200 deep/);
+    expect(() => readRecordingFile(nested(100_000))).not.toThrow(RangeError);
+    expect(readRecordingFile(nested(100))).not.toBeNull();
+  });
+
   it("takes anything else for some other kind of file", () => {
     expect(readRecordingFile('{"type":"user"}\n{"type":"assistant"}\n')).toBeNull();
     expect(readRecordingFile('{"type":"user","version":"2.0.14","sessionId":"s","message":{"role":"user","content":"hi"}}')).toBeNull();

@@ -1,4 +1,4 @@
-import { redact } from "../canonical.js";
+import { redact, redactText } from "../canonical.js";
 import { ByroteError } from "../errors.js";
 import { validate } from "../schema.js";
 import type { Trace } from "../types.js";
@@ -16,6 +16,31 @@ export function toRecordingFile(trace: Trace): RecordingFile {
   return { $schema: RECORDING_SCHEMA, version: RECORDING_VERSION, ...rest };
 }
 
+/** Deeper than any tool answers, and far from where reading a value runs out of stack. */
+const DEEPEST = 200;
+
+function deeperThan(value: unknown, limit: number): boolean {
+  let level: unknown[] = [value];
+  for (let depth = 0; level.length > 0; depth++) {
+    if (depth > limit) return true;
+    level = level.flatMap((node) => (node !== null && typeof node === "object" ? Object.values(node) : []));
+  }
+  return false;
+}
+
+/** Characters that move the cursor, break the line or reorder the text. A terminal prints a name as it is. */
+const NOT_A_LABEL = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
+
+/** The first name in the file that a terminal would not print as written, or null. */
+function unprintable(trace: Trace): string | null {
+  const labels: [string, unknown][] = [
+    ["name", trace.name], ["model", trace.model], ["source", trace.source],
+    ...trace.tools.flatMap((tool, i): [string, unknown][] => [[`tools.${i}.name`, tool.name], [`tools.${i}.server`, tool.server], [`tools.${i}.tool`, tool.tool]]),
+    ...trace.calls.map((call, i): [string, unknown] => [`calls.${i}.tool`, call.tool]),
+  ];
+  return labels.find(([, label]) => typeof label === "string" && NOT_A_LABEL.test(label))?.[0] ?? null;
+}
+
 /** A recording's file names this folder in `$schema`, whichever version it is. */
 const RECORDING_ADDRESS = /\/protocol\/recording\/v\d+\.json$/;
 
@@ -23,7 +48,8 @@ const RECORDING_ADDRESS = /\/protocol\/recording\/v\d+\.json$/;
  * The recording in a file, or null when the text is something else: a session file is one JSON object per line.
  * A file with no version was written before files had one, and is read as version 1. Another version is refused,
  * and so is a version 1 file with a field of the wrong kind: verification builds its fixtures from this, so a
- * field read the wrong way would be a wrong fixture.
+ * field read the wrong way would be a wrong fixture. A name with a control character in it is refused too: the
+ * command line prints names as they are, to the person who approves.
  */
 export function readRecordingFile(text: string): Trace | null {
   let value: unknown;
@@ -41,23 +67,19 @@ export function readRecordingFile(text: string): Trace | null {
   if (version !== RECORDING_VERSION) {
     throw new ByroteError("IMPORT_REFUSED", `this recording is version ${JSON.stringify(version)}, and this byrote reads version ${RECORDING_VERSION}. Export it again with a byrote that writes version ${RECORDING_VERSION}, or update this one`);
   }
+  if (deeperThan(trace, DEEPEST)) throw new ByroteError("IMPORT_REFUSED", `this file nests values more than ${DEEPEST} deep, and is not read`);
   const problem = validate(RECORDING_V1, { ...trace, version });
   if (problem) throw new ByroteError("IMPORT_REFUSED", `this file is not a version ${RECORDING_VERSION} recording: ${problem.slice(0, 600)}. protocol/recording in the byrote repository describes the format`);
+  const label = unprintable(trace as Trace);
+  if (label) throw new ByroteError("IMPORT_REFUSED", `this file has a control character, or one that reorders text, in ${label}. A name is printed as it is, so the file is not read`);
   return trace as Trace;
 }
 
 /**
- * A recording from a file, as a recording made here would be stored: credentials taken out of what the tools
- * were sent and what they answered. The file may come from a tool that redacts differently, or not at all.
+ * A recording from a file, with credentials taken out of it wherever they are. The file may come from a tool
+ * that redacts differently, or not at all. The tools keep their keys: a schema may name a property `password`.
  */
 export function redactRecording(trace: Trace): Trace {
-  return {
-    ...trace, task: redact(trace.task), finalText: redact(trace.finalText),
-    calls: trace.calls.map((call) => ({
-      ...call, args: redact(call.args),
-      ...(call.output !== undefined ? { output: redact(call.output) } : {}),
-      ...(call.error !== undefined ? { error: redact(call.error) } : {}),
-    })),
-    ...(trace.run ? { run: { ...trace.run, input: redact(trace.run.input) } } : {}),
-  };
+  const { tools, ...rest } = trace;
+  return { ...redact(rest), tools: redactText(tools) };
 }

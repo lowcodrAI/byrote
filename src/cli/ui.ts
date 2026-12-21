@@ -87,15 +87,13 @@ export function checkLine(check: CheckResult): void {
 /**
  * A name from a recording, as Markdown code. The receipt is pasted into pull requests, and the name of a workflow
  * or a model can come from someone else's recording file: inside a code span Markdown reads nothing, so the name
- * cannot become a link, an image, a mention or a line of its own. Characters that reorder or hide text are dropped.
+ * cannot become a link, an image, a mention or a line of its own. Characters that reorder or hide text are dropped,
+ * and a backtick is shown as an apostrophe.
  */
 export function codeSpan(value: string): string {
-  const flat = String(value).replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]+/g, " ").replace(/ {2,}/g, " ").trim().slice(0, 200);
-  const longest = (flat.match(/`+/g) ?? []).reduce((most, run) => Math.max(most, run.length), 0);
-  const fence = "`".repeat(longest + 1);
-  // A span that starts or ends with a backtick needs a space there, and an empty one needs something inside.
-  const inner = flat === "" || flat.startsWith("`") || flat.endsWith("`") ? ` ${flat} ` : flat;
-  return `${fence}${inner}${fence}`;
+  // A backtick is the one character that can end a code span, and a renderer stops counting a long row of them.
+  const flat = String(value).replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]+/g, " ").replaceAll("`", "'").replace(/ {2,}/g, " ").trim().slice(0, 200);
+  return `\`${flat === "" ? " " : flat}\``;
 }
 
 /** The itemised receipt. Every figure is a stored measurement; a missing side is left out, not estimated. */

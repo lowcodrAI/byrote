@@ -34,6 +34,14 @@ const SECRET_KEY = /^(authorization|password|passwd|secret|client_secret|api[-_]
 const SECRET_VALUE =
   /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}|\bsk-[A-Za-z0-9_-]{20,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bwhsec_[A-Za-z0-9]{16,}|\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
 
+/** The same patterns in the text only, for a value whose keys are structure: a schema may have a property called `password`. */
+export function redactText<T>(value: T): T {
+  if (typeof value === "string") return value.replace(SECRET_VALUE, "[redacted]") as T;
+  if (Array.isArray(value)) return value.map(redactText) as T;
+  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactText(v)])) as T;
+  return value;
+}
+
 /** Credentials never reach a trace, a prompt or a fixture. */
 export function redact<T>(value: T): T {
   if (typeof value === "string") return value.replace(SECRET_VALUE, "[redacted]") as T;

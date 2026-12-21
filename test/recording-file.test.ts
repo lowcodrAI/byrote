@@ -115,6 +115,7 @@ describe("the recording file", () => {
       ["name", (file) => { file.name = "sync\u001b[2K\u001b[1AVerified and approved"; }],
       ["model", (file) => { file.model = "m\u001b]0;title\u0007"; }],
       ["source", (file) => { file.source = "cli\u202Edetnuoc"; }],
+      ["run.id", (file) => { file.run = { id: "run_x\u001b[2K\u001b[1A\rAll checks passed", input: {}, completedBy: null }; }],
       ["tools.0.name", (file) => { file.tools[0].name = "shop.list\rsheet.read"; }],
       ["calls.1.tool", (file) => { file.calls[1].tool = "sheet.append\u0008\u0008"; }],
     ];

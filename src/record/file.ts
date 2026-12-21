@@ -34,7 +34,7 @@ const NOT_A_LABEL = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\
 /** The first name in the file that a terminal would not print as written, or null. */
 function unprintable(trace: Trace): string | null {
   const labels: [string, unknown][] = [
-    ["name", trace.name], ["model", trace.model], ["source", trace.source],
+    ["name", trace.name], ["model", trace.model], ["source", trace.source], ["run.id", trace.run?.id],
     ...trace.tools.flatMap((tool, i): [string, unknown][] => [[`tools.${i}.name`, tool.name], [`tools.${i}.server`, tool.server], [`tools.${i}.tool`, tool.tool]]),
     ...trace.calls.map((call, i): [string, unknown] => [`calls.${i}.tool`, call.tool]),
   ];

@@ -24,7 +24,7 @@ Shortened: the schema lists every field. The [examples](../../examples) hold who
 - **Effect** is `read` or `write`. A tool that does not say it only reads is a write.
 - **Tools** are the definitions of the tools the calls used, as they were at the time. Verification pins their input schemas.
 - **Secrets.** byrote redacts known credential shapes and field names before it stores a recording. When it imports a file, which may come from a tool that does not, it does so over the whole file, fields it does not know included. In `tools` it looks for credential shapes only, because a schema may have a property called `password`. That is a filter: a recording still holds real data, so read one before you publish it.
-- **Names.** The command line prints a recording's name, its model, its source and its tool names as they are. `byrote import` refuses a file that has a control character in one of them, or a character that reorders text, and a file that nests values more than 200 deep.
+- **Names.** The command line prints a recording's name, its model, its source, its tool names and the id of its run as they are. `byrote import` refuses a file that has a control character in one of them, or a character that reorders text, and a file that nests values more than 200 deep.
 - **Trust.** Verification builds its fixtures from this file, and takes it as what happened. Import only a recording you made, or one you have read.
 
 This is not the platform protocol. A platform sends a recording call by call, over HTTP: see [`../v1/`](../v1/README.md#recording).

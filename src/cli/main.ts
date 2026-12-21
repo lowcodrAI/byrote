@@ -61,7 +61,8 @@ const readText = (path: string, what: string): string => {
 
 /** A number a person typed. `Number("abc")` is NaN, and NaN days of retention deletes nothing without saying so. */
 const numberOf = (value: string | boolean | undefined, what: string, { whole = true, min = 0, max = Number.MAX_SAFE_INTEGER } = {}): number => {
-  const n = typeof value === "string" && value.trim() !== "" ? Number(value) : Number.NaN;
+  // Digits only: Number() also reads "0x10", "1e3" and " 7 ", and a person who typed one of those meant something else.
+  const n = typeof value === "string" && /^\d+(\.\d+)?$/.test(value) ? Number(value) : Number.NaN;
   if (!Number.isFinite(n) || (whole && !Number.isInteger(n)) || n < min || n > max) {
     throw new ByroteError("CONFIG", `${what} takes ${whole ? "a whole number" : "a number"} of ${min} or more${max === Number.MAX_SAFE_INTEGER ? "" : `, up to ${max}`}, not ${JSON.stringify(value)}`);
   }

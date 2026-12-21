@@ -43,6 +43,8 @@ describe("exit codes", () => {
       [["import", cwd], "it is a folder"],
       [["prune", "--days", "abc"], "--days takes a number of 0 or more"],
       [["prune", "--days=-1"], "--days takes a number of 0 or more"],
+      [["prune", "--days", "0x10"], "--days takes a number of 0 or more"],
+      [["serve", "--port", "1e3"], "--port takes a whole number of 0 or more, up to 65535"],
       [["show", "sync", "--version", "two"], "--version takes a whole number of 1 or more"],
       [["diff", "sync", "1", "x"], "a version takes a whole number"],
       [["serve", "--port", "http"], "--port takes a whole number of 0 or more, up to 65535"],

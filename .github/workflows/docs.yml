@@ -1,7 +1,12 @@
-# Puts the docs on GitHub Pages. Started by hand until the repository is public and Pages is on.
+# Puts the docs on GitHub Pages after every merge to main, so the site says what the repository says.
+# Started by hand only, the site fell days behind the repository. It can still be started by hand.
 name: docs
-on: workflow_dispatch
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
 permissions: { contents: read, pages: write, id-token: write }
+# One deployment at a time, and the next one waits: a deployment cut short can leave the site half published.
+concurrency: { group: pages, cancel-in-progress: false }
 
 jobs:
   pages:

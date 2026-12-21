@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.0, 2026-12-21
 
+- Changed: exit codes say what happened. `byrote run`, `resume` and `approve` exit `3` when the run stopped to wait for a person; it was `0`, the same as a completed run. A command that could not start, for a usage or configuration error, exits `2`; it was `1`. `1` is a failure: a failed run, a version that did not verify. The codes are in the command line reference. A script that treats every code but `0` as a failure now stops at a run that waits for an approval: have it check for `3`.
+- `byrote receipt <workflow> --markdown` prints the receipt as a Markdown table with its notes under it, to paste into a pull request. Plain text stays the default. Thanks to @Pybsama (#34).
 - The recording file has a version. `byrote export` writes `"version": 1` and the address of its JSON Schema, which is new in `protocol/recording/`. `byrote import` reads a file with no version as version 1, and refuses any other version instead of guessing at its fields. The examples carry both fields.
 - Releases: the release workflow stages the npm package instead of publishing it, and a maintainer makes it public by approving it with a security key. The workflow alone can no longer publish to npm.
-- Exit codes say what happened. `byrote run`, `resume` and `approve` exit `3` when the run stopped to wait for a person; it was `0`, the same as a completed run. A command that could not start, for a usage or configuration error, exits `2`; it was `1`. `1` is a failure: a failed run, a version that did not verify. The codes are in the command line reference.
+- Docs: the threat model says what a hostile line in a tool's output can do at each stage, from recording to a compiled run, and which claims are enforced on every run and which are observed on what was recorded. The README shows one row per agent; the full study stays in `docs/agents.md`.
 
 ## 0.2.1, 2026-12-18
 

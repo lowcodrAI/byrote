@@ -1,6 +1,6 @@
 {
   "name": "byrote",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Turn a task an agent does every day into a typed, verified workflow that runs without a model, and keep it working.",
   "author": {
     "name": "Lowcodr Studio",

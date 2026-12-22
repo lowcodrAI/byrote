@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- byrote speaks MCP revision 2026-07-28, as a client and as a server, next to the revisions before it. A server that speaks only the new one could not be used. byrote asks each server which protocol it speaks, so nothing has to be configured. It now uses version 2 of the MCP SDK, which brings 73 fewer packages into an install.
+- An answer from a server over stdio may weigh 32 MB, as over HTTP. It had no limit.
+- A tool that answers with a question instead of a result (`input_required`, new in that revision) is not answered: a read fails, and a write waits for a person, who is told why. Library: `ToolAsks`.
+- Fixed: a write that was made could be reported as one that was not, when its answer did not match the tool's own output schema or weighed more than 32 MB. A script that handled the failure, or an agent that took over after the first of the two, could then make it again. It affects 0.3.1 and earlier. The first now counts as made, with the answer the tool gave; the second waits for a person. A read is still refused when its answer does not match.
+
 ## 0.3.1, 2026-12-21
 
 - Security: whether a tool reads or writes is taken from its server, never from a recording alone. A recording file that called a write tool a read made `byrote verify` send that call for real during its dry run, showed the approver no writes, and let a run make the call without asking, under a policy that asks before every write. It affects 0.3.0 and earlier, for anyone who imports a recording file that someone else wrote. Verification against the server now fails before it sends anything. Verification without a server (`--offline`, and the check `compile` runs) cannot know and still passes; the run then stops before its first call with `SCHEMA_DRIFT`. A repair cannot pin the tool as a read again. If you imported a recording you did not make, run `byrote verify` on that workflow again with this version, against its server.

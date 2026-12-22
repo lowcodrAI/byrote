@@ -95,11 +95,10 @@ describe("a tool whose schema is too heavy to keep", () => {
   });
 });
 
-// The MCP client checks a tool's structured output against its output schema with a validator of its own, which
-// compiled every output schema as the tools were listed and put no limit on that or on a check.
+// The MCP client can check a tool's structured output with a validator of its own, which has no limit. It is not used.
 describe("a tool's output schema", () => {
   const call = async (outputSchema: unknown, structured: unknown) => {
-    const mcp = await connect(await mcpServer([{ name: "find", inputSchema: fine, outputSchema }], structured));
+    const mcp = await connect(await mcpServer([{ name: "find", inputSchema: fine, outputSchema, annotations: { readOnlyHint: true } }], structured));
     try {
       const decision = authorize({ tool: "crm.find", args: { id: "a" }, effect: "read" }, { policy: { rules: [{ tool: "*", effect: "allow" }] }, granted: null });
       if (decision.effect !== "allow") throw new Error("expected a permit");
@@ -121,7 +120,7 @@ describe("a tool's output schema", () => {
     }
   });
 
-  it("still refuses an output that does not match it", async () => {
+  it("refuses what a read returned when it does not match", async () => {
     const schema = { type: "object", properties: { total: { type: "number" } }, required: ["total"] };
     expect(await call(schema, { total: 3 })).toEqual({ total: 3 });
     await expect(call(schema, { total: "three" })).rejects.toThrow("Structured content does not match the tool's output schema: value.total must be number");

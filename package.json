@@ -72,7 +72,8 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.21.0",
     "@dbos-inc/dbos-sdk": "^5.8.0",
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@modelcontextprotocol/server": "^2.6.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "croner": "^11.1.0",

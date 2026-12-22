@@ -1,7 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { expect, it } from "vitest";
 import { serveHttp } from "../src/mcp/serve.js";
 import { addressGuardedFetch, connectServers, publicFetch } from "../src/mcp/transport.js";
@@ -30,7 +29,7 @@ it("the guarded fetch carries a whole MCP session, streaming included", async ()
   const endpoint = await serveHttp(world.tools, async (tool) => ({ tool }));
   const client = new Client({ name: "byrote", version: "1" });
   const fetch = addressGuardedFetch(() => false);
-  await client.connect(new StreamableHTTPClientTransport(new URL(endpoint.url), { requestInit: { headers: { authorization: `Bearer ${endpoint.token}` } }, fetch }) as never);
+  await client.connect(new StreamableHTTPClientTransport(new URL(endpoint.url), { requestInit: { headers: { authorization: `Bearer ${endpoint.token}` } }, fetch }));
   expect(await client.callTool({ name: "shop__list", arguments: {} })).toMatchObject({ content: [{ text: '{"tool":"shop.list"}' }] });
   await client.close();
   await endpoint.close();

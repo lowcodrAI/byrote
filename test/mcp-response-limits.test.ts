@@ -41,11 +41,13 @@ it("refuses a tenant's server whose list of tools has too many pages", async () 
     for await (const part of request) raw += part;
     const message = JSON.parse(raw);
     if (message.id === undefined) return void response.writeHead(202).end();
+    const reply = (answer: object) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...answer }));
+    if (message.method === "server/discover") return void reply({ error: { code: -32601, message: "Method not found" } });
     const result = message.method === "initialize"
       ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "paged", version: "1" } }
       // 150 pages and then an end, so a build without the limit fails this test instead of running for ever.
       : { tools: [{ name: `t${++pages}`, inputSchema: { type: "object" } }], ...(pages < 150 ? { nextCursor: `page-${pages}` } : {}) };
-    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+    reply({ result });
   });
   const url = await listen(server);
   try {

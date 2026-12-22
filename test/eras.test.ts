@@ -81,9 +81,10 @@ describe("a server over stdio", () => {
     expect(log().filter((line) => line !== "start")).toEqual(["write"]);
   });
 
-  it("that is not there is reported, not started twice", async () => {
+  it("that is not there is reported", async () => {
     const connecting = connectServers({ mcpServers: { gone: { command: "byrote-no-such-command" } }, effects: {}, idempotent: [], root: process.cwd() });
-    await expect(connecting).rejects.toThrow(/could not connect to the MCP servers: .*byrote-no-such-command/);
+    // Windows starts a shell that finds no command and exits, so the reason is not the same everywhere.
+    await expect(connecting).rejects.toMatchObject({ code: "TOOL_UNAVAILABLE", message: expect.stringContaining("could not connect to the MCP servers") });
   });
 });
 

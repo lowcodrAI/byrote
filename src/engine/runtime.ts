@@ -4,7 +4,7 @@ import { sha256, signature, toJson } from "../canonical.js";
 import { capLimits, onFailureFor, type Config } from "../config.js";
 import { ByroteError, serializeError, type SerializedError } from "../errors.js";
 import { addCost, totalInput, type LlmProvider } from "../llm/provider.js";
-import { ToolFailure, type ToolTransport } from "../mcp/transport.js";
+import { AnswerRefused, ToolAsks, ToolFailure, type ToolTransport } from "../mcp/transport.js";
 import { authorize, type Permit, type PolicyContext } from "../policy.js";
 import { runSandboxed, StepFailure, Suspend, type BridgeCall } from "../sandbox/host.js";
 import { validate } from "../schema.js";
@@ -435,9 +435,9 @@ class Journal {
         return this.fail(seq, "intent", { code: "TOOL_UNAVAILABLE", message: `${call.name}: ${(error as Error).message}` });
       }
       // A write timed out or the connection dropped: the same doubt as a crash.
-      if (this.repeatable(call.name)) return this.fail(seq, "intent", { code: "TOOL_UNAVAILABLE", message: `${call.name}: ${(error as Error).message}` });
+      if (this.repeatable(call.name)) return this.fail(seq, "intent", { code: answered(error) ? "TOOL_ERROR" : "TOOL_UNAVAILABLE", message: `${call.name}: ${(error as Error).message}` });
       return this.park(seq, call, "intent", "in_doubt", `Did ${call.name} happen?`, {
-        reason: `The write was sent but no answer came back (${(error as Error).message}).`, args: call.args,
+        reason: `The write was sent, but ${unanswered(error as Error)}.`, args: call.args,
       });
     }
 
@@ -643,18 +643,18 @@ class Journal {
         return { error };
       }
       if (effect === "read" || error instanceof ByroteError || this.repeatable(name)) {
-        await store.settleAgentCall(run, seq, n, { status: "error", error: { code: "TOOL_UNAVAILABLE", message: (error as Error).message } });
+        await store.settleAgentCall(run, seq, n, { status: "error", error: { code: answered(error) ? "TOOL_ERROR" : "TOOL_UNAVAILABLE", message: (error as Error).message } });
         return { error: error as Error };
       }
       // A write with no answer: its intent stays, and a person says whether it happened before anything else is sent.
-      return { stop: { doubt: { tool: name, args, reason: (error as Error).message } } };
+      return { stop: { doubt: { tool: name, args, reason: unanswered(error as Error) } } };
     }
   }
 
   private stopAgent(seq: number, call: BridgeCall, stop: AgentStop): Promise<Outcome> {
     if ("failed" in stop) return this.fail(seq, "intent", stop.failed);
     return this.park(seq, call, "intent", "in_doubt", `Did ${stop.doubt.tool} happen?`, {
-      reason: `An agent sent this write but no answer came back (${stop.doubt.reason}). Say whether it happened; the agent then goes on.`,
+      reason: `An agent sent this write, but ${stop.doubt.reason}. Say whether it happened; the agent then goes on.`,
       tool: stop.doubt.tool, args: stop.doubt.args,
     }, signature(`${call.kind}:${call.name}`, call.args));
   }
@@ -703,6 +703,12 @@ interface AgentPlan {
 
 /** Why an agent step stopped before the agent was done: a lost connection, or a write nobody knows happened. */
 type AgentStop = { failed: SerializedError } | { doubt: { tool: string; args: Json; reason: string } };
+
+/** The server is there and answered, though not with what became of the call. */
+const answered = (error: unknown): boolean => error instanceof ToolAsks || error instanceof AnswerRefused;
+
+/** Why nobody knows what became of a write, in the words a person reads before saying whether it happened. */
+const unanswered = (error: Error): string => (answered(error) ? error.message : `no answer came back (${error.message})`);
 
 /** A journal entry, short enough for a prompt. */
 const clip = (value: Json | undefined): string => {

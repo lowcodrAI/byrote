@@ -3,9 +3,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { afterEach, describe, expect, it } from "vitest";
 import { anthropicProvider } from "../src/llm/anthropic.js";
 import { serveHttp } from "../src/mcp/serve.js";
@@ -14,12 +13,16 @@ import { until, World } from "./helpers.js";
 
 const bin = join(import.meta.dirname, "../bin/byrote.js");
 
-it("proxy: any MCP client can be recorded, through stdio", async () => {
+/** A client opens in the old protocol or in the new one. An agent may speak either. */
+const ERAS = [["2025-11-25", "legacy"], ["2026-07-28", { pin: "2026-07-28" }]] as const;
+
+it.each(ERAS)("proxy: any MCP client can be recorded, through stdio, on %s", async (version, mode) => {
   const dir = mkdtempSync(join(tmpdir(), "byrote-proxy-"));
   const server = join(import.meta.dirname, "fixtures/slow-server.mjs");
   writeFileSync(join(dir, "byrote.config.json"), JSON.stringify({ mcpServers: { slow: { command: process.execPath, args: [server, dir] } } }));
-  const client = new Client({ name: "some-agent", version: "1" });
+  const client = new Client({ name: "some-agent", version: "1" }, { versionNegotiation: { mode } });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [bin, "proxy", "nightly"], cwd: dir }));
+  expect(client.getNegotiatedProtocolVersion()).toBe(version);
   expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["slow__append", "slow__read", "slow__upsert"]);
   expect(await client.callTool({ name: "slow__read", arguments: { n: 1 } })).toMatchObject({ content: [{ text: '{"n":1}' }] });
   expect(await client.callTool({ name: "slow__append", arguments: { n: 1 } })).toMatchObject({ isError: true });
@@ -30,13 +33,14 @@ it("proxy: any MCP client can be recorded, through stdio", async () => {
   await project.close();
 });
 
-it("the endpoint for spawned agents needs its one-off token", async () => {
+it.each(ERAS)("the endpoint for spawned agents needs its one-off token, on %s", async (version, mode) => {
   const world = new World();
   const endpoint = await serveHttp(world.tools, async (tool) => ({ tool }));
   expect((await fetch(endpoint.url, { method: "POST", body: "{}" })).status).toBe(401);
   expect((await fetch(endpoint.url, { method: "POST", body: "{}", headers: { authorization: "Bearer nope" } })).status).toBe(401);
-  const client = new Client({ name: "agent", version: "1" });
-  await client.connect(new StreamableHTTPClientTransport(new URL(endpoint.url), { requestInit: { headers: { authorization: `Bearer ${endpoint.token}` } } }) as never);
+  const client = new Client({ name: "agent", version: "1" }, { versionNegotiation: { mode } });
+  await client.connect(new StreamableHTTPClientTransport(new URL(endpoint.url), { requestInit: { headers: { authorization: `Bearer ${endpoint.token}` } } }));
+  expect(client.getNegotiatedProtocolVersion()).toBe(version);
   expect(await client.callTool({ name: "shop__list", arguments: {} })).toMatchObject({ content: [{ text: '{"tool":"shop.list"}' }] });
   await client.close();
   await endpoint.close();

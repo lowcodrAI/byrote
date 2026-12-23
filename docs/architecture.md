@@ -68,6 +68,8 @@ For a write, the journal has two entries: the intent, saved before the call leav
 - A tool that was idempotent when it was recorded, and still is on the server the run talks to (its `idempotentHint`, or your `idempotent` list), is called again with the same idempotency key.
 - Any other write pauses the run and asks a person: `byrote approve <id>` sends it again, `byrote approve <id> --already-done` records it as done.
 
+The same doubt, and the same question, follow a write whose answer never came: a timeout, a dropped connection, an answer too large to take. They follow a write whose own server refused the tool's answer after it ran, when the server says so in words byrote knows. They follow a tool that answers with a question of its own (`input_required`), because nobody is there to answer it and the protocol does not say that nothing was done yet. A write that came back with a result was made, even when the result does not match the tool's output schema.
+
 Time and randomness are fixed per run, so a replay takes the same path. If it does not, the run stops with `NON_DETERMINISM`.
 
 A run belongs to one process at a time through a lease of 15 seconds, renewed while it works. When a process dies, another one picks the run up after the lease ends.

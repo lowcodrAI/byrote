@@ -4,10 +4,8 @@ import { request as httpsRequest } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { pipeline, Readable, Transform } from "node:stream";
 import { isPrivate } from "./address.js";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ErrorCode as RpcCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { Client, ProtocolError, ProtocolErrorCode, SdkError, SdkErrorCode, StreamableHTTPClientTransport, type Tool } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { newId, toJson } from "../canonical.js";
 import { sign } from "../triggers/webhook.js";
 import type { Config, McpServerConfig } from "../config.js";
@@ -24,6 +22,23 @@ import { VERSION } from "../version.js";
 export class ToolFailure extends Error {
   constructor(message: string, readonly code?: string) {
     super(message);
+  }
+}
+
+/**
+ * The tool answered with a question for a person instead of a result. byrote declares that it cannot answer one, and
+ * nothing in the protocol says that the tool did nothing before it asked: for a write, the outcome is unknown.
+ */
+export class ToolAsks extends Error {
+  constructor(tool: string) {
+    super(`${tool} asked for more input, which byrote cannot give`);
+  }
+}
+
+/** The tool ran, and its own server then refused what it returned. For a write that is not a "no": it may well be made. */
+export class AnswerRefused extends Error {
+  constructor(reason: string) {
+    super(`the server refused its own tool's answer (${reason})`);
   }
 }
 
@@ -74,15 +89,15 @@ export async function connectServers(config: Pick<Config, "mcpServers" | "effect
   try {
     await Promise.all(
       Object.entries(config.mcpServers).map(async ([server, spec]) => {
-        const client = new Client({ name: "byrote", version: VERSION }, { jsonSchemaValidator: outputChecks });
-        await client.connect(openTransport(server, spec, config.root));
+        const client = await connect(server, spec, config.root);
         clients.set(server, client);
         let cursor: string | undefined;
         let pages = 0;
         do {
           // A server that always has one more page would be listed until the memory ran out.
           if (++pages > MAX_TOOL_PAGES) throw new Error(`${server} lists more than ${MAX_TOOL_PAGES} pages of tools`);
-          const page = await client.listTools(cursor ? { cursor } : {});
+          // Not listTools(): that one walks the pages itself, and keeps the answer for as long as the server says.
+          const page = await client.request({ method: "tools/list", params: cursor ? { cursor } : {} });
           for (const tool of page.tools) {
             const name = `${server}.${tool.name}`;
             const problem = toolSchemaProblem(name, tool.inputSchema, tool.outputSchema);
@@ -116,16 +131,22 @@ export async function connectServers(config: Pick<Config, "mcpServers" | "effect
         arguments: (args ?? {}) as Record<string, unknown>,
         ...(key ? { _meta: { "byrote/idempotencyKey": key } } : {}),
       };
+      // The definition listed when we connected, without its output schema. With it the client sends this call once:
+      // without it, a server that answers "header mismatch" has its tools listed again and the call sent again, which
+      // no journal would know. And it checks no output, see `outputProblem`.
+      const toolDefinition = { name: tool.tool, inputSchema: tool.inputSchema } as Tool;
+      const client = clients.get(tool.server)!;
+      let result: RawResult;
+      let output: Json;
       try {
-        return normalizeResult((await clients.get(tool.server)!.callTool(request, undefined, { timeout: timeoutMs })) as RawResult);
+        result = (await client.callTool(request, { timeout: timeoutMs, toolDefinition })) as RawResult;
+        output = normalizeResult(result);
       } catch (error) {
-        // The server rejected the request before running it, so the outcome is certain.
-        // Any other protocol error (timeout, dropped connection) leaves it unknown.
-        if (error instanceof McpError && (error.code === RpcCode.InvalidParams || error.code === RpcCode.MethodNotFound)) {
-          throw new ToolFailure(error.message);
-        }
-        throw error;
+        throw outcomeOf(tool, error, client.getProtocolEra() === "modern");
       }
+      const problem = tool.effect === "read" ? outputProblem(tool, result) : null;
+      if (problem) throw new ToolFailure(problem);
+      return output;
     },
     closeAll,
   );
@@ -141,22 +162,57 @@ const MAX_TOOL_PAGES = 100;
  */
 const TOOL_SCHEMA_LIMITS: SchemaLimits = { ...SCHEMA_LIMITS, entries: 50_000, patterns: Infinity, alternatives: Infinity };
 
+/** What a server answers to a call it refused before it ran anything. */
+const REFUSED = new Set<number>([ProtocolErrorCode.InvalidParams, ProtocolErrorCode.MethodNotFound]);
 /**
- * The client checks a tool's structured output against its output schema, with a validator of its own: it compiles
- * every output schema as the tools are listed, on this thread, and neither that nor a check has a limit. It is given
- * this one instead. Nothing is compiled before a call returns, and the schema and the check are held to the limits
- * of every other schema. An output that could not be checked passes here: the engine checks what a read returns
- * against the schema its version pinned, and says so there.
+ * The same, from revision 2026-07-28 on: -32020 is a header mismatch, which the SDK has no name for. Before that
+ * revision these were numbers each server gave a meaning of its own, and "it broke halfway" is one of them.
  */
-const outputChecks = {
-  getValidator: <T>(schema: unknown) => (output: unknown) => {
-    // On a copy: a check fills in defaults, and what the tool returned is not ours to add to.
-    const invalid = validate(schema as JsonSchema, structuredClone(output));
-    return invalid === null || unchecked(invalid)
-      ? { valid: true as const, data: output as T, errorMessage: undefined }
-      : { valid: false as const, data: undefined, errorMessage: invalid };
-  },
-};
+const REFUSED_MODERN = new Set<number>([ProtocolErrorCode.UnsupportedProtocolVersion, -32020]);
+
+/**
+ * What the servers of the official SDKs say after the tool ran: they check what it returned, or cannot pass on its
+ * question, and report that as they report any failure. The words are all there is to tell it by: these are the ones of
+ * the TypeScript SDK since 1.12 and of the Python SDK's low-level server. Python's FastMCP uses one sentence for this
+ * and for a tool that crashed, so it is believed, like a server that says something of its own. A tool that happens to
+ * say this costs a person one question.
+ */
+const ANSWER_REFUSED = /^(?:MCP error -?\d+: )*(?:Output validation error|Invalid tools\/call result|Invalid structured content for tool |Tool .+ has an output schema but no structured content|Unexpected return type from tool)/;
+const QUESTION_REFUSED = /^(?:MCP error -?\d+: )*(?:Cannot request input '|Client does not support )/;
+
+/** What a failed call says about the outside world: that nothing happened, or that nobody knows. */
+function outcomeOf(tool: ToolDef, error: unknown, modern: boolean): Error {
+  const code = error instanceof ProtocolError ? error.code : null;
+  if (error instanceof ToolFailure || (code !== null && (REFUSED.has(code) || (modern && REFUSED_MODERN.has(code))))) {
+    const { message } = error as Error;
+    if (tool.effect === "write" && QUESTION_REFUSED.test(message)) return new ToolAsks(tool.name);
+    if (tool.effect === "write" && ANSWER_REFUSED.test(message)) return new AnswerRefused(message);
+    return error instanceof ToolFailure ? error : new ToolFailure(message);
+  }
+  const asks = code !== null
+    ? (modern && code === ProtocolErrorCode.MissingRequiredClientCapability) || code === ProtocolErrorCode.UrlElicitationRequired
+    : error instanceof SdkError && error.code === SdkErrorCode.UnsupportedResultType && (error.data as { resultType?: string } | undefined)?.resultType === "input_required";
+  // A read that asks has changed nothing, and asks again however often it is made.
+  if (asks) return tool.effect === "read" ? new ToolFailure(new ToolAsks(tool.name).message) : new ToolAsks(tool.name);
+  // Timeouts, dropped connections, answers too large to take: the call left, and what became of it is unknown. A
+  // ByroteError says that byrote refused something before it was sent, so one from inside the exchange must not pass as is.
+  return error instanceof ByroteError ? new Error(error.message) : (error as Error);
+}
+
+/**
+ * The client can check a structured output itself, and reports a mismatch with the same error as a server that refused
+ * the arguments: a write that had been made was taken for one that had not. So the check is here, after the answer is
+ * in, for reads only, and held to the limits of every other schema. A write that answered was made, whatever its answer
+ * looks like. An output that could not be checked passes: the engine checks what a read returns against the schema its
+ * version pinned, and says so there.
+ */
+function outputProblem(tool: ToolDef, result: RawResult): string | null {
+  if (!tool.outputSchema) return null;
+  if (result.structuredContent === undefined) return `Tool ${tool.tool} has an output schema but did not return structured content`;
+  // On a copy: a check fills in defaults, and what the tool returned is not ours to add to.
+  const invalid = validate(tool.outputSchema, structuredClone(result.structuredContent) as Json);
+  return invalid === null || unchecked(invalid) ? null : `Structured content does not match the tool's output schema: ${invalid}`;
+}
 
 function toolSchemaProblem(name: string, input: unknown, output: unknown): string | null {
   for (const [kind, schema] of [["input", input], ["output", output]] as const) {
@@ -166,8 +222,8 @@ function toolSchemaProblem(name: string, input: unknown, output: unknown): strin
   return null;
 }
 /**
- * The most one answer from a tenant's server may weigh. Twice what a sandbox message may carry, because MCP sends
- * a tool's JSON inside a JSON string; anything larger could not reach the workflow anyway.
+ * The most one answer from a server may weigh, over stdio or from a tenant's URL. Twice what a sandbox message may
+ * carry, because MCP sends a tool's JSON inside a JSON string; anything larger could not reach the workflow anyway.
  */
 export const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 
@@ -241,16 +297,52 @@ export function effectOf(name: string, readOnlyHint: boolean | undefined, overri
   return override ? override[1] : readOnlyHint === true ? "read" : "write";
 }
 
+/** The first revision in which every request stands alone, with no handshake before it. */
+const MODERN = "2026-07-28";
+/** How long a server over stdio may take to say which protocol it speaks. Some older ones ignore the question for ever. */
+const PROBE_MS = 3_000;
+
+/**
+ * Connects in the protocol the server speaks: it is asked with `server/discover`, which came with revision
+ * 2026-07-28, and a server that does not know the question gets the `initialize` handshake of the revisions before it.
+ */
+async function connect(server: string, spec: McpServerConfig, root: string): Promise<Client> {
+  const local = !spec.url;
+  const open = async (mode: "auto" | "legacy" | { pin: string }) => {
+    // No capabilities: byrote runs with nobody to ask, so a server is told that it cannot ask.
+    const client = new Client({ name: "byrote", version: VERSION }, { versionNegotiation: { mode, ...(local && mode === "auto" ? { probe: { timeoutMs: PROBE_MS } } : {}) }, inputRequired: { autoFulfill: false } });
+    await client.connect(openTransport(server, spec, root));
+    return client;
+  };
+  try {
+    return await open("auto");
+  } catch (error) {
+    // Some older servers exit on any message before `initialize`. The question cost that process: start another one.
+    // One that took longer than PROBE_MS to read it exits during the handshake, which is a closed connection.
+    if (local && error instanceof SdkError && (error.code === SdkErrorCode.EraNegotiationFailed || error.code === SdkErrorCode.ConnectionClosed)) return open("legacy");
+    // A server that took longer than that to start was taken for an old one, and refused the handshake.
+    if (local && error instanceof ProtocolError) return open({ pin: MODERN });
+    throw error;
+  }
+}
+
+/**
+ * The SDK asks a server over stdio which protocol it speaks by starting a second copy of it. A copy costs its start,
+ * holds the same credentials and may hold the same lock. It asks a subclass in place, in the one process there is.
+ */
+class OneProcess extends StdioClientTransport {}
+
 function openTransport(server: string, spec: McpServerConfig, root: string) {
   if (spec.url) {
     return new StreamableHTTPClientTransport(new URL(spec.url), { requestInit: { headers: spec.headers ?? {} }, ...(spec.publicOnly ? { fetch: publicFetch } : spec.tenant ? { fetch: anyAddressFetch } : {}) });
   }
   if (!spec.command) throw new ByroteError("CONFIG", `MCP server "${server}" needs a command or a url`);
-  return new StdioClientTransport({
+  return new OneProcess({
     command: spec.command,
     args: spec.args ?? [],
     cwd: spec.cwd ?? root,
     stderr: "ignore",
+    maxBufferSize: MAX_RESPONSE_BYTES,
     ...(spec.env ? { env: spec.env } : {}),
   });
 }

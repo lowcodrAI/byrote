@@ -24,6 +24,12 @@
 
 Without `llm.provider`, byrote uses the Anthropic API if `ANTHROPIC_API_KEY` is set, and otherwise the first agent it finds installed.
 
+## MCP servers
+
+byrote connects over stdio (`command`) or streamable HTTP (`url`), in the protocol the server speaks: revision 2026-07-28, which has no handshake, or the revisions before it, which open with `initialize`. It asks the server which, so there is nothing to set. A server over stdio that ignores the question costs three seconds at each start; one that exits on it is started a second time. Over HTTP, a server that speaks the new revision can ask in a tool's schema (`x-mcp-header`) for an argument to be repeated in a request header, where a proxy in between may log it.
+
+byrote tells a server that it cannot answer questions (elicitation, sampling, roots). A tool that needs one to be answered cannot be used in a workflow: a read fails, and a write [waits for a person](./architecture#durability).
+
 ## Environment
 
 | Variable | |

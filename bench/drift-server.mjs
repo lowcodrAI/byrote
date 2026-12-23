@@ -4,9 +4,8 @@
 // Given a number n, the day n days ago answers as before and every other day has drifted, so a script that
 // writes one day at a time, oldest first, has written that day before it stops.
 // Usage: node bench/drift-server.mjs <state dir> [n]
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { Server } from "@modelcontextprotocol/server";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { payoutsOn } from "../dist/demo/world.js";
 
 const spared = process.argv[3] ? (Math.floor(Date.now() / 86_400_000) - Number(process.argv[3])) * 86_400 : null;
@@ -38,9 +37,11 @@ function list({ created_gte, created_lt, limit = 100, starting_after }) {
   return { object: "list", data, has_more: all.length > from + limit };
 }
 
-const server = new Server({ name: "byrote-demo-payments", version: "1.0.0" }, { capabilities: { tools: {} } });
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [LIST] }));
-server.setRequestHandler(CallToolRequestSchema, async ({ params }) => params.name === LIST.name
-  ? { content: [{ type: "text", text: JSON.stringify(list(params.arguments ?? {})) }] }
-  : { isError: true, content: [{ type: "text", text: `unknown tool ${params.name}` }] });
-await server.connect(new StdioServerTransport());
+serveStdio(() => {
+  const server = new Server({ name: "byrote-demo-payments", version: "1.0.0" }, { capabilities: { tools: {} } });
+  server.setRequestHandler("tools/list", async () => ({ tools: [LIST] }));
+  server.setRequestHandler("tools/call", async ({ params }) => params.name === LIST.name
+    ? { content: [{ type: "text", text: JSON.stringify(list(params.arguments ?? {})) }] }
+    : { isError: true, content: [{ type: "text", text: `unknown tool ${params.name}` }] });
+  return server;
+});

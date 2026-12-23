@@ -143,7 +143,7 @@ describe("there is no second door", () => {
 
   it("only the transport can call a tool server", () => {
     expect(having(/\.callTool\(/)).toEqual(["mcp/transport.ts"]);
-    expect(having(/sdk\/client\//)).toEqual(["mcp/transport.ts"]);
+    expect(having(/@modelcontextprotocol\/client/)).toEqual(["mcp/transport.ts"]);
   });
   it("only the policy can mint a permit", () => {
     expect(having(/new Permit\(/)).toEqual(["policy.ts"]);

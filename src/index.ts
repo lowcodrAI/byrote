@@ -2,7 +2,7 @@ export { Byrote, type OpenOptions } from "./byrote.js";
 export { loadConfig, type Config, type LlmConfig, type McpServerConfig } from "./config.js";
 export { ByroteError, type ErrorCode, type SerializedError } from "./errors.js";
 export { authorize, evaluate, type Decision, type PolicyContext, type ToolCall } from "./policy.js";
-export { connectServers, guarded, ToolFailure, type ToolTransport } from "./mcp/transport.js";
+export { connectServers, guarded, ToolAsks, ToolFailure, type ToolTransport } from "./mcp/transport.js";
 export { serveStdio } from "./mcp/serve.js";
 export { AGENTS, installedAgents, type AgentId } from "./agents/index.js";
 export { adapterProvider, type AgentAdapter, type Job, type Launch, type Reading } from "./agents/agent.js";

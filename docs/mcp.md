@@ -14,7 +14,7 @@ claude mcp add byrote -- npx -y byrote mcp
 | OpenCode | add a server under `mcp.servers` in `opencode.json`, with the command `npx -y byrote mcp` |
 | Pi | add a server to `.pi/mcp.json`, with the command `npx -y byrote mcp` |
 
-Only Claude Code has been measured end to end with `byrote mcp`. The others speak the same protocol.
+Only Claude Code has been measured end to end with `byrote mcp`. The others speak the same protocol. `byrote mcp` and `byrote proxy` answer clients of revision 2026-07-28 and of the revisions before it.
 
 ## What it saves
 

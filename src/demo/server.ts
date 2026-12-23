@@ -1,6 +1,6 @@
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { Server } from "@modelcontextprotocol/server";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import type { Json } from "../types.js";
 import { bankDay, payoutsOn, readServerState, ticketsOn, writeServerState, type DemoState } from "./world.js";
 
 // Usage: node server.js <payments|sheets|bank|ledger|helpdesk|chat> <state dir>
@@ -130,24 +130,26 @@ if (!tools) {
   process.exit(2);
 }
 
-const server = new Server({ name: `byrote-demo-${name}`, version: "1.0.0" }, { capabilities: { tools: {} } });
-server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: tools.map((tool) => ({
-    name: tool.name,
-    description: tool.description,
-    inputSchema: { type: "object" as const, properties: tool.properties as Record<string, object>, required: tool.required, additionalProperties: false },
-    annotations: { readOnlyHint: !tool.write, idempotentHint: tool.write === "idempotent" },
-  })),
-}));
-server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
-  const tool = tools.find((t) => t.name === params.name);
-  if (!tool) return { isError: true, content: [{ type: "text", text: `unknown tool ${params.name}` }] };
-  const state = readServerState(dir, name);
-  const result = tool.run(params.arguments ?? {}, state);
-  if (tool.write) {
-    state.log.push({ tool: `${name}.${tool.name}`, args: params.arguments, key: (params._meta?.["byrote/idempotencyKey"] as string) ?? null });
-    writeServerState(dir, name, state);
-  }
-  return { content: [{ type: "text", text: JSON.stringify(result) }] };
+serveStdio(() => {
+  const server = new Server({ name: `byrote-demo-${name}`, version: "1.0.0" }, { capabilities: { tools: {} } });
+  server.setRequestHandler("tools/list", async () => ({
+    tools: tools.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: { type: "object" as const, properties: tool.properties as Record<string, Json>, required: tool.required, additionalProperties: false },
+      annotations: { readOnlyHint: !tool.write, idempotentHint: tool.write === "idempotent" },
+    })),
+  }));
+  server.setRequestHandler("tools/call", async ({ params }) => {
+    const tool = tools.find((t) => t.name === params.name);
+    if (!tool) return { isError: true, content: [{ type: "text", text: `unknown tool ${params.name}` }] };
+    const state = readServerState(dir, name);
+    const result = tool.run(params.arguments ?? {}, state);
+    if (tool.write) {
+      state.log.push({ tool: `${name}.${tool.name}`, args: params.arguments, key: (params._meta?.["byrote/idempotencyKey"] as string) ?? null });
+      writeServerState(dir, name, state);
+    }
+    return { content: [{ type: "text", text: JSON.stringify(result) }] };
+  });
+  return server;
 });
-await server.connect(new StdioServerTransport());

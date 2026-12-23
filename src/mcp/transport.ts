@@ -35,6 +35,13 @@ export class ToolAsks extends Error {
   }
 }
 
+/** The tool ran, and its own server then refused what it returned. For a write that is not a "no": it may well be made. */
+export class AnswerRefused extends Error {
+  constructor(reason: string) {
+    super(`the server refused its own tool's answer (${reason})`);
+  }
+}
+
 /** Where a call comes from, for a tool source that wants to know: the platform callback does. */
 export interface CallContext {
   runId: string;
@@ -128,13 +135,15 @@ export async function connectServers(config: Pick<Config, "mcpServers" | "effect
       // without it, a server that answers "header mismatch" has its tools listed again and the call sent again, which
       // no journal would know. And it checks no output, see `outputProblem`.
       const toolDefinition = { name: tool.tool, inputSchema: tool.inputSchema } as Tool;
+      const client = clients.get(tool.server)!;
       let result: RawResult;
+      let output: Json;
       try {
-        result = (await clients.get(tool.server)!.callTool(request, { timeout: timeoutMs, toolDefinition })) as RawResult;
+        result = (await client.callTool(request, { timeout: timeoutMs, toolDefinition })) as RawResult;
+        output = normalizeResult(result);
       } catch (error) {
-        throw outcomeOf(tool, error);
+        throw outcomeOf(tool, error, client.getProtocolEra() === "modern");
       }
-      const output = normalizeResult(result);
       const problem = tool.effect === "read" ? outputProblem(tool, result) : null;
       if (problem) throw new ToolFailure(problem);
       return output;
@@ -153,17 +162,33 @@ const MAX_TOOL_PAGES = 100;
  */
 const TOOL_SCHEMA_LIMITS: SchemaLimits = { ...SCHEMA_LIMITS, entries: 50_000, patterns: Infinity, alternatives: Infinity };
 
-/** What the server is known to have refused before it ran anything. */
-const REFUSED = new Set<number>([
-  ProtocolErrorCode.InvalidParams, ProtocolErrorCode.MethodNotFound, ProtocolErrorCode.UnsupportedProtocolVersion,
-  -32020, // HeaderMismatch: the SDK has no name for it.
-]);
+/** What a server answers to a call it refused before it ran anything. */
+const REFUSED = new Set<number>([ProtocolErrorCode.InvalidParams, ProtocolErrorCode.MethodNotFound]);
+/**
+ * The same, from revision 2026-07-28 on: -32020 is a header mismatch, which the SDK has no name for. Before that
+ * revision these were numbers each server gave a meaning of its own, and "it broke halfway" is one of them.
+ */
+const REFUSED_MODERN = new Set<number>([ProtocolErrorCode.UnsupportedProtocolVersion, -32020]);
+
+/**
+ * What the servers of the official SDKs say after the tool ran: they check what it returned, or cannot pass on its
+ * question, and report that as they report any failure. The words are all there is to tell it by. A server that says
+ * something else is believed, and a tool that happens to say this costs a person one question.
+ */
+const ANSWER_REFUSED = /^(?:MCP error -?\d+: )?(?:Output validation error|Invalid tools\/call result)\b/;
+const QUESTION_REFUSED = /^(?:MCP error -?\d+: )?Cannot request input '/;
 
 /** What a failed call says about the outside world: that nothing happened, or that nobody knows. */
-function outcomeOf(tool: ToolDef, error: unknown): Error {
-  if (error instanceof ProtocolError && REFUSED.has(error.code)) return new ToolFailure(error.message);
-  const asks = error instanceof ProtocolError
-    ? error.code === ProtocolErrorCode.MissingRequiredClientCapability || error.code === ProtocolErrorCode.UrlElicitationRequired
+function outcomeOf(tool: ToolDef, error: unknown, modern: boolean): Error {
+  const code = error instanceof ProtocolError ? error.code : null;
+  if (error instanceof ToolFailure || (code !== null && (REFUSED.has(code) || (modern && REFUSED_MODERN.has(code))))) {
+    const { message } = error as Error;
+    if (tool.effect === "write" && QUESTION_REFUSED.test(message)) return new ToolAsks(tool.name);
+    if (tool.effect === "write" && ANSWER_REFUSED.test(message)) return new AnswerRefused(message);
+    return error instanceof ToolFailure ? error : new ToolFailure(message);
+  }
+  const asks = code !== null
+    ? (modern && code === ProtocolErrorCode.MissingRequiredClientCapability) || code === ProtocolErrorCode.UrlElicitationRequired
     : error instanceof SdkError && error.code === SdkErrorCode.UnsupportedResultType && (error.data as { resultType?: string } | undefined)?.resultType === "input_required";
   // A read that asks has changed nothing, and asks again however often it is made.
   if (asks) return tool.effect === "read" ? new ToolFailure(new ToolAsks(tool.name).message) : new ToolAsks(tool.name);
@@ -291,7 +316,8 @@ async function connect(server: string, spec: McpServerConfig, root: string): Pro
     return await open("auto");
   } catch (error) {
     // Some older servers exit on any message before `initialize`. The question cost that process: start another one.
-    if (local && error instanceof SdkError && error.code === SdkErrorCode.EraNegotiationFailed) return open("legacy");
+    // One that took longer than PROBE_MS to read it exits during the handshake, which is a closed connection.
+    if (local && error instanceof SdkError && (error.code === SdkErrorCode.EraNegotiationFailed || error.code === SdkErrorCode.ConnectionClosed)) return open("legacy");
     // A server that took longer than that to start was taken for an old one, and refused the handshake.
     if (local && error instanceof ProtocolError) return open({ pin: MODERN });
     throw error;

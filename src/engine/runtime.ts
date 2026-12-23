@@ -4,7 +4,7 @@ import { sha256, signature, toJson } from "../canonical.js";
 import { capLimits, onFailureFor, type Config } from "../config.js";
 import { ByroteError, serializeError, type SerializedError } from "../errors.js";
 import { addCost, totalInput, type LlmProvider } from "../llm/provider.js";
-import { ToolAsks, ToolFailure, type ToolTransport } from "../mcp/transport.js";
+import { AnswerRefused, ToolAsks, ToolFailure, type ToolTransport } from "../mcp/transport.js";
 import { authorize, type Permit, type PolicyContext } from "../policy.js";
 import { runSandboxed, StepFailure, Suspend, type BridgeCall } from "../sandbox/host.js";
 import { validate } from "../schema.js";
@@ -705,7 +705,7 @@ interface AgentPlan {
 type AgentStop = { failed: SerializedError } | { doubt: { tool: string; args: Json; reason: string } };
 
 /** Why nobody knows what became of a write, in the words a person reads before saying whether it happened. */
-const unanswered = (error: Error): string => (error instanceof ToolAsks ? error.message : `no answer came back (${error.message})`);
+const unanswered = (error: Error): string => (error instanceof ToolAsks || error instanceof AnswerRefused ? error.message : `no answer came back (${error.message})`);
 
 /** A journal entry, short enough for a prompt. */
 const clip = (value: Json | undefined): string => {

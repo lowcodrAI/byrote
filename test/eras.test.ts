@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { connectServers, ToolAsks, ToolFailure, type ToolTransport } from "../src/mcp/transport.js";
+import { AnswerRefused, connectServers, ToolAsks, ToolFailure, type ToolTransport } from "../src/mcp/transport.js";
 import { authorize } from "../src/policy.js";
 import type { Json } from "../src/types.js";
 import { activate, open, runOnce } from "./helpers.js";
@@ -33,15 +33,18 @@ async function stdio(mode: string) {
   return { mcp, log: () => readFileSync(join(dir, "log"), "utf8").trim().split("\n") };
 }
 
-/** A server of revision 2026-07-28, by hand, so that it can break in the middle of a call. It counts the calls it gets. */
-async function modernHttp(onCall: (response: ServerResponse, id: number) => void) {
+/** A server by hand, so that it can break in the middle of a call. It counts the calls it gets. */
+async function byHand(era: "old" | "new", onCall: (response: ServerResponse, id: number) => void) {
   const calls: string[] = [];
   const server: Server = createServer(async (request, response) => {
+    if (request.method !== "POST") return void response.writeHead(405).end();
     let raw = "";
     for await (const part of request) raw += part;
-    const { id, method, params } = JSON.parse(raw) as { id: number; method: string; params: { name: string } };
-    const reply = (result: object) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result: { resultType: "complete", ...result } }));
-    if (method === "server/discover") return void reply({ supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, serverInfo: { name: "by-hand", version: "1" }, ttlMs: 0, cacheScope: "private" });
+    const { id, method, params } = JSON.parse(raw) as { id: number; method: string; params: { name: string; protocolVersion: string } };
+    const reply = (result: object) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result: { ...(era === "new" ? { resultType: "complete" } : {}), ...result } }));
+    if (id === undefined) return void response.writeHead(202).end();
+    if (era === "old" && method === "initialize") return void reply({ protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "by-hand", version: "1" } });
+    if (era === "new" && method === "server/discover") return void reply({ supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, serverInfo: { name: "by-hand", version: "1" }, ttlMs: 0, cacheScope: "private" });
     if (method === "tools/list") return void reply({ tools: [{ name: "pay", inputSchema: { type: "object" } }], ttlMs: 0, cacheScope: "private" });
     if (method !== "tools/call") return void response.writeHead(400).end();
     calls.push(params.name);
@@ -57,7 +60,7 @@ async function modernHttp(onCall: (response: ServerResponse, id: number) => void
 describe("a server over stdio", () => {
   it.each(["old", "new", "both"])("that speaks %s is started once, listed and called", async (mode) => {
     const { mcp, log } = await stdio(mode);
-    expect(mcp.tools()).toHaveLength(8);
+    expect(mcp.tools()).toHaveLength(9);
     expect(await invoke(mcp, "era.read")).toEqual({ did: "read" });
     expect(await invoke(mcp, "era.write")).toEqual({ did: "write" });
     expect(log()).toEqual(["start", "read", "write"]);
@@ -69,8 +72,8 @@ describe("a server over stdio", () => {
     expect(((await invoke(mcp, "era.read_big")) as { did: string }).did).toHaveLength(12 * 1024 * 1024);
   });
 
-  it("that dies when asked which protocol it speaks is started again, and opened the old way", async () => {
-    const { mcp, log } = await stdio("exits");
+  it.each(["exits", "late-exits"])("that dies when asked which protocol it speaks (%s) is started again, and opened the old way", async (mode) => {
+    const { mcp, log } = await stdio(mode);
     expect(await invoke(mcp, "era.write")).toEqual({ did: "write" });
     expect(log()).toEqual(["start", "start", "write"]);
   });
@@ -103,6 +106,13 @@ describe("a tool that asks for input instead of answering", () => {
     expect(log()).toEqual(["start", "read_asks"]);
   });
 
+  it("is the same on the old protocol, where the server says that it could not ask", async () => {
+    const { mcp, log } = await stdio("old");
+    expect(await failure(mcp, "era.write_asks")).toBeInstanceOf(ToolAsks);
+    expect(await failure(mcp, "era.read_asks")).toBeInstanceOf(ToolFailure);
+    expect(log()).toEqual(["start", "write_asks", "read_asks"]);
+  });
+
   it("a run waits for a person, who reads why", async () => {
     const bench = await open();
     await activate(bench);
@@ -125,14 +135,32 @@ describe("a write that was made", () => {
     expect(log()).toEqual(["start", "write_wrong", "read_wrong"]);
   });
 
+  it.each([["old", "era.write_broken"], ["new", "era.write_broken"], ["strict", "era.write_wrong"]])("is in doubt when its own server refuses the answer (%s, %s)", async (mode, name) => {
+    const { mcp, log } = await stdio(mode);
+    const error = await failure(mcp, name);
+    expect(error).toBeInstanceOf(AnswerRefused);
+    expect(error.message).toMatch(/^the server refused its own tool's answer \((Invalid tools\/call result|Output validation error): /);
+    expect(log()).toEqual(["start", name.slice(4)]);
+  });
+
+  it("waits for a person then, who reads why", async () => {
+    const bench = await open();
+    await activate(bench);
+    bench.world.before = (tool) => { if (tool === "sheet.append") throw new AnswerRefused("Output validation error: no total"); };
+    expect((await runOnce(bench)).status).toBe("waiting");
+    const [question] = await bench.project.store.listApprovals({ kind: "in_doubt" });
+    expect(question).toMatchObject({ details: { reason: "The write was sent, but the server refused its own tool's answer (Output validation error: no total)." } });
+    await bench.project.close();
+  });
+
   it("is in doubt when the connection drops before its answer, and is not sent again", async () => {
-    const { mcp, calls } = await modernHttp((response) => response.destroy());
+    const { mcp, calls } = await byHand("new", (response) => response.destroy());
     expect(await failure(mcp, "bank.pay")).not.toBeInstanceOf(ToolFailure);
     expect(calls).toEqual(["pay"]);
   });
 
   it("is in doubt when its answer is too large to take", async () => {
-    const { mcp, calls } = await modernHttp((response) => {
+    const { mcp, calls } = await byHand("new", (response) => {
       response.writeHead(200, { "content-type": "application/json" });
       const megabyte = Buffer.alloc(1024 * 1024, " ");
       for (let i = 0; i < 33; i++) response.write(megabyte);
@@ -146,9 +174,21 @@ describe("a write that was made", () => {
   });
 });
 
-it("a call the server refuses for its headers was not made, and is not sent again behind the journal's back", async () => {
-  const { mcp, calls } = await modernHttp((response, id) =>
-    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32020, message: "header mismatch" } })));
-  expect(await failure(mcp, "bank.pay")).toBeInstanceOf(ToolFailure);
-  expect(calls).toEqual(["pay"]);
+describe("a number that revision 2026-07-28 gave a meaning", () => {
+  const answering = (code: number) => (response: ServerResponse, id: number) =>
+    void response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message: "no" } }));
+
+  it.each([-32020, -32022])("%i: the server refused the call, which was not made, and is not sent again behind the journal's back", async (code) => {
+    const { mcp, calls } = await byHand("new", answering(code));
+    expect(await failure(mcp, "bank.pay")).toBeInstanceOf(ToolFailure);
+    expect(calls).toEqual(["pay"]);
+  });
+
+  it.each([-32020, -32021, -32022])("%i: says nothing on the old protocol, so the write is in doubt", async (code) => {
+    const { mcp, calls } = await byHand("old", answering(code));
+    const error = await failure(mcp, "bank.pay");
+    expect(error).toMatchObject({ code, message: "no" });
+    expect(error).not.toBeInstanceOf(ToolFailure);
+    expect(calls).toEqual(["pay"]);
+  });
 });

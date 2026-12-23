@@ -290,6 +290,21 @@ describe.each(DATABASES)("a write that failed and comes again in the same run, o
     expect(rows()).toEqual(["a", "b", "z", "c", "c"]);
   });
 
+  it("is answered from the journal when it failed first and was made after that", async () => {
+    bench = await open({
+      database, config: { onFailure: { "*": "agent" } },
+      provider: agent(async (request) => { await request.call("sheet.append", { id: "a", euros: 12 }); return "It is in."; }),
+    });
+    await activate(bench, RETRY.replace("return {", 'if (items.length > 2) throw new Error("three items");\n  return {'));
+    bench.world.items.push({ id: "z", cents: 100 });
+    let tries = 0;
+    bench.world.before = (tool, args) => {
+      if (tool === "sheet.append" && row(args) === "a" && tries++ === 0) throw new ToolFailure("the month is closed", undefined, true);
+    };
+    const run = await runOnce(bench);
+    expect([run.status, run.fallback?.by, rows()]).toEqual(["completed", "agent", ["a", "b", "z"]]);
+  });
+
   // The agent may make what is left, or go through the whole list again. One yes is one write either way.
   describe.each([["what is left", 1], ["both again", 2]] as const)("when it was made once, then failed, and the agent that takes over makes %s", (_what, calls) => {
     const openWith = async (tool: "sheet.append" | "sheet.upsert", failure: ToolFailure) => {

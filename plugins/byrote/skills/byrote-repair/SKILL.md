@@ -13,7 +13,7 @@ Failures with the same workflow, step and error code share one investigation. A 
 2. **Read the code.** It says what to do; see [references/errors.md](references/errors.md). Some are not the script's fault: `TOOL_AUTH` needs the user to reconnect, `TOOL_UNAVAILABLE` is the server, `POLICY_DENIED` and `APPROVAL_REJECTED` were decisions.
 3. **Repair.** `npx byrote repair <investigation>` gives a model the recordings, the failed run and the module, and asks for the smallest change. It shows the diff and the verification. The failed run joins the workflow's recordings, so every later version must get through it (`--keep-run-out` to verify without keeping it).
 4. **Approve.** `npx byrote approve <workflow>` after reading the diff. A repair can follow a tool whose schema changed; it can never add a tool the approved version did not have.
-5. **Resume.** A run parked on a write with no answer waits for a person: `npx byrote approve <approval> --already-done` records it as done when it happened, `npx byrote approve <approval>` sends it again when it did not. `npx byrote resume <run>` continues a run whose process died.
+5. **Resume.** A run parked on a write with no answer, or on one that failed and is about to be made again, waits for a person: `npx byrote approve <approval> --already-done` records it as done when it happened, `npx byrote approve <approval>` sends it again when it did not. `npx byrote resume <run>` continues a run whose process died.
 
 ## Gotchas
 

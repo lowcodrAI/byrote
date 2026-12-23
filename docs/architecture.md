@@ -70,6 +70,12 @@ For a write, the journal has two entries: the intent, saved before the call leav
 
 The same doubt, and the same question, follow a write whose answer never came: a timeout, a dropped connection, an answer too large to take. They follow a write whose own server refused the tool's answer after it ran, when the server says so in words byrote knows. They follow a tool that answers with a question of its own (`input_required`), because nobody is there to answer it and the protocol does not say that nothing was done yet. A write that came back with a result was made, even when the result does not match the tool's output schema.
 
+A failed write is not sent again without asking either. MCP tells a client that a call failed, not that nothing was done: a tool can charge a card and then crash on the receipt. The script may handle the failure and go on, but when it makes the same write again (the same tool with the same arguments), or an agent in the same run does, the run waits and a person says whether the first one happened. Three writes go out without that question:
+
+- one that never left, because its arguments did not match the tool's schema or the policy denied it;
+- one to a tool that may be called again: it carries the idempotency key of the first try;
+- one through a [platform](./platforms)'s callback that answered `error`, which by contract means that the call had no effect.
+
 Time and randomness are fixed per run, so a replay takes the same path. If it does not, the run stops with `NON_DETERMINISM`.
 
 A run belongs to one process at a time through a lease of 15 seconds, renewed while it works. When a process dies, another one picks the run up after the lease ends.

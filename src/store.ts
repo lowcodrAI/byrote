@@ -1,9 +1,9 @@
-import { newId, sha256, canonical } from "./canonical.js";
+import { newId, sha256, canonical, signature } from "./canonical.js";
 import { openDb, type Db, type Row, type Sql, type SqlValue } from "./db/db.js";
 import { ByroteError, type SerializedError } from "./errors.js";
 import type { CodeFirstDraft, SendEntry } from "./record/code-first.js";
 import type {
-  AgentCall, Approval, ApprovalKind, Envelope, Investigation, Json, Run, RunFallback, RunStatus, Step, Trace, VerificationReport, WorkflowVersion,
+  AgentCall, Approval, ApprovalKind, Attempt, Envelope, Investigation, Json, Run, RunFallback, RunStatus, Step, Trace, VerificationReport, WorkflowVersion,
 } from "./types.js";
 
 /** A code-first draft as it is kept: the draft, what happened to it, the journal of its send, and who is sending it until when. */
@@ -342,14 +342,19 @@ export class Store {
     });
   }
 
-  /** A run that failed for TOOL_AUTH goes back to pending, without the failed call, which had no effect. */
+  /**
+   * A run that failed for TOOL_AUTH goes back to pending, without the failed call, which had no effect. What failed
+   * before it for another reason stays: made again, a write that had been made would go out twice.
+   */
   async reopenAfterAuth(runId: string): Promise<boolean> {
     return this.db.tx(async (sql) => {
       const [row] = await sql.query(`SELECT status, error FROM br_runs WHERE tenant_id = $1 AND id = $2`, [this.tenant, runId]);
       if (!row) throw new ByroteError("NOT_FOUND", `run ${runId} does not exist`);
       if (row.status !== "failed") return false;
       if (dec<SerializedError>(row.error)?.code !== "TOOL_AUTH") throw new ByroteError("STATE", `run ${runId} failed for another reason than a lost connection: it cannot be resumed`);
-      await sql.exec(`DELETE FROM br_steps WHERE tenant_id = $1 AND run_id = $2 AND status = 'error'`, [this.tenant, runId]);
+      for (const step of await sql.query(`SELECT seq, error FROM br_steps WHERE tenant_id = $1 AND run_id = $2 AND status = 'error'`, [this.tenant, runId])) {
+        if (dec<SerializedError>(step.error)?.code === "TOOL_AUTH") await sql.exec(`DELETE FROM br_steps WHERE tenant_id = $1 AND run_id = $2 AND seq = $3`, [this.tenant, runId, Number(step.seq)]);
+      }
       await sql.exec(`UPDATE br_runs SET status = 'pending', error = NULL, ended_at = NULL WHERE tenant_id = $1 AND id = $2`, [this.tenant, runId]);
       return true;
     });
@@ -425,8 +430,33 @@ export class Store {
     if (changed !== 1) throw new ByroteError("STATE", `step ${runId}#${seq} is no longer ${from}: another executor holds this run`);
   }
 
+  /** The calls of one agent step. */
   async agentCalls(runId: string, seq: number): Promise<AgentCall[]> {
     return (await this.db.query(`SELECT * FROM br_agent_calls WHERE tenant_id = $1 AND run_id = $2 AND seq = $3 ORDER BY n`, [this.tenant, runId, seq])).map(toAgentCall);
+  }
+
+  /** The calls of every agent step before this one. */
+  async agentCallsBefore(runId: string, seq: number): Promise<AgentCall[]> {
+    return (await this.db.query(`SELECT * FROM br_agent_calls WHERE tenant_id = $1 AND run_id = $2 AND seq < $3 ORDER BY seq, n`, [this.tenant, runId, seq])).map(toAgentCall);
+  }
+
+  /** Each time this run tried one exact call, oldest first: by its script, or by an agent in one of its steps. */
+  async attempts(runId: string, tool: string, args: Json): Promise<Attempt[]> {
+    const rows = await this.db.query(
+      `SELECT s.seq AS seq, -1 AS n, s.status AS status, s.error AS error, s.status AS step_status, a.status AS answer
+         FROM br_steps s LEFT JOIN br_approvals a ON a.tenant_id = s.tenant_id AND a.id = s.approval_id AND a.kind = 'in_doubt'
+         WHERE s.tenant_id = $1 AND s.run_id = $2 AND s.sig = $3
+       UNION ALL
+       SELECT c.seq AS seq, c.n AS n, c.status AS status, c.error AS error, s.status AS step_status, NULL AS answer
+         FROM br_agent_calls c JOIN br_steps s ON s.tenant_id = c.tenant_id AND s.run_id = c.run_id AND s.seq = c.seq
+         WHERE c.tenant_id = $1 AND c.run_id = $2 AND c.sig = $4
+       ORDER BY seq, n`,
+      [this.tenant, runId, signature(`tool:${tool}`, args), signature(tool, args)],
+    );
+    return rows.map((row) => ({
+      seq: Number(row.seq), n: Number(row.n) < 0 ? null : Number(row.n), status: row.status as Attempt["status"], error: dec<SerializedError>(row.error),
+      stepFailed: row.step_status === "error", answer: (row.answer as Attempt["answer"]) ?? null,
+    }));
   }
 
   /** The intent of one agent call, on disk before the call leaves. Inserting is the fence, as for steps. */

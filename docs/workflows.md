@@ -34,6 +34,8 @@ A path is the order of tools a replay called, with repeats of one tool in a row 
 
 A durable call to an MCP tool. Once it has finished it is never made again, even after a crash. Writes go through the [policy](./policy), and an `ask` pauses the run until someone decides.
 
+A call that fails throws, and a script may catch it. Do not write a loop that tries a write again: a tool can make its write and then fail, so the second try [waits for a person](./architecture#durability), unless the tool may be called again.
+
 ## `llm({ name, task, input, schema })`
 
 One judgment by a model, with an answer that has to match the JSON Schema. This is the only place a model runs. Calls started together run together.

@@ -215,6 +215,18 @@ export interface Step {
   costUsd: number | null;
 }
 
+/** One time a run sent, or was about to send, one exact write. `n` is null for its script, else the call's place in an agent step. */
+export interface Attempt {
+  seq: number;
+  n: number | null;
+  status: StepStatus;
+  error: SerializedError | null;
+  /** The step it belongs to has failed. */
+  stepFailed: boolean;
+  /** What a person answered, when this step asked whether the write had happened. */
+  answer: ApprovalStatus | null;
+}
+
 export type ApprovalKind = "version" | "tool" | "step" | "in_doubt";
 export type ApprovalStatus = "pending" | "approved" | "rejected";
 

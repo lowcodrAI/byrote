@@ -15,7 +15,10 @@ export interface CallContext {
   delivery: string;
   runId: string | null;
   step: number | null;
-  /** The same for one tenant, run and step, every time. A tool that honours it can be marked idempotent. */
+  /**
+   * The same for one tenant, run and step, every time, and for a later step that makes the same write again after its
+   * outcome was unknown. A tool that honours it can be marked idempotent.
+   */
   idempotencyKey: string | null;
 }
 

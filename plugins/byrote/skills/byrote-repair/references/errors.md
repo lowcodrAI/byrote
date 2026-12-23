@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | `SCHEMA_DRIFT` | A tool changed its input schema, or is gone. Stopped before the first call | Repair: the model follows the new schema |
 | `OUTPUT_DRIFT` | A read returned a shape that was not in the recording | Repair; check whether the field was renamed or the data changed |
-| `TOOL_ERROR` | The tool answered with an error | Read the error in the timeline. Often the data, sometimes the script |
+| `TOOL_ERROR` | The tool answered with an error. A write may have been made all the same | Read the error in the timeline. Often the data, sometimes the script. Check the outside world before you make a write again by hand or start another run |
 | `TOOL_UNAVAILABLE` | The server could not be reached after three tries | Fix the server, then resume |
 | `TOOL_AUTH` | A connection's credentials are gone | The user named in the run reconnects; resume. Never falls back to an agent |
 | `SCRIPT_ERROR` | The module threw | Repair. The message is the script's own `Error` |

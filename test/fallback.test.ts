@@ -61,7 +61,8 @@ describe.each(DATABASES)("agent fallback, on %s", (database) => {
     bench.world.before = (tool, args) => {
       if (tool === "sheet.append" && (args as { id: string }).id === "b" && broken) {
         broken = false;
-        throw new ToolFailure("the sheet is locked");
+        // Its source says that nothing was done. A tool that does not say so has the agent wait: test/repeat.test.ts.
+        throw new ToolFailure("the sheet is locked", undefined, true);
       }
     };
 

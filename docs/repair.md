@@ -31,6 +31,7 @@ When the script stops with `OUTPUT_DRIFT`, `SCRIPT_ERROR` or `TOOL_ERROR`, the r
 - It has the tools this version was granted, and nothing else. The [policy](./policy) applies to each call: a denied tool stays denied, and a write that needs a person's approval is refused, not asked.
 - Writes the script already made are answered from the journal, when the agent asks for the same tool with the same arguments. See the limit below.
 - Each of its calls is journaled on its own. A crash or a lost connection resumes the agent without repeating a finished write, and a write with no answer waits for a person to say whether it happened.
+- A write that failed for the script waits for a person too, when the agent makes it again: the tool may have made it before it failed. A tool that may be called again, and a platform's callback, are [not asked about](./architecture#durability).
 - A lost connection (`TOOL_AUTH`) never falls back. Neither does a denial or a rejection: those were a person's decision.
 
 The run completes with `completed_by: "agent"` and a `fallback` record: the failure, the step the agent ran as, its tokens and its cost. The investigation opens as for any failure, so the script still gets repaired. A fallback that fails too fails the run, with both errors.
@@ -56,7 +57,7 @@ In the backfill, the appends are not idempotent, so nothing but the agent's own 
 
 A repeated write is caught only when the tool and its arguments match a write in the journal exactly. If the script appended 14 rows one by one and the agent appends the same 14 plus a 15th in one call, that is a new write, and it goes out. The agent's instructions list the writes already made and tell it not to repeat them, but an instruction is not a guarantee.
 
-- Prefer tools that are idempotent by content: an upsert keyed on the row's id, not an append. Mark them in `idempotent`. byrote's idempotency key is per call, so it does not match the script's call to the agent's; what saves you is a tool that does nothing the second time.
+- Prefer tools that are idempotent by content: an upsert keyed on the row's id, not an append. Mark them in `idempotent`. byrote's idempotency key does not help here: a write with other arguments has a key of its own, so what saves you is a tool that does nothing the second time.
 - Keep the fallback on only for the workflows where a duplicate is cheap or impossible. It is off by default for this reason.
 - Read every run with `completed_by: "agent"`, and repair the script: the fallback is a stopgap, not a second way to run.
 
@@ -66,7 +67,7 @@ A repeated write is caught only when the tool and its arguments match a write in
 | --- | --- |
 | `SCHEMA_DRIFT` | a tool changed its input schema, is gone, or writes where the version was compiled as read-only. Stopped before the first call |
 | `OUTPUT_DRIFT` | a read returned a result that lacks a recorded field, or has it as another type. An added field is not drift |
-| `TOOL_ERROR` | the tool answered with an error |
+| `TOOL_ERROR` | the tool answered with an error. A write may have been made all the same |
 | `TOOL_UNAVAILABLE` | the server could not be reached after three tries |
 | `SCRIPT_ERROR` | the module threw |
 | `POLICY_DENIED`, `APPROVAL_REJECTED` | the policy or a person said no |

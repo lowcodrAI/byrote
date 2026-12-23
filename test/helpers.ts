@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
-  Byrote, guarded, pinTools, ZERO_USAGE, type Config, type Json, type LlmProvider, type ToolDef, type ToolTransport, type Trace, type TraceCall, type Trigger, type WorkflowVersion,
+  Byrote, guarded, pinTools, ZERO_USAGE, type AgentRequest, type AgentResult, type Approval, type Config, type Json, type LlmProvider, type Run, type ToolDef, type ToolTransport, type Trace, type TraceCall, type Trigger, type WorkflowVersion,
 } from "./api.js";
 import { buildModule, toolTypes } from "../src/compile/bundle.js";
 import { DEFAULT_LIMITS } from "../src/config.js";
@@ -146,4 +146,35 @@ export async function until<T>(check: () => Promise<T | null | undefined | false
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
+}
+
+/** A scripted agent: each round runs `plan` with the tools it was given, and ends with the text it returns. */
+export function stubAgent(plan: (request: AgentRequest, round: number) => Promise<string>) {
+  let rounds = 0;
+  return stubProvider([], async (request): Promise<AgentResult> => {
+    const text = await plan(request, ++rounds);
+    return { text, json: null, usage: ZERO_USAGE, costUsd: 0, durationMs: 1, model: "stub-agent", turns: 1 };
+  });
+}
+
+/** SOURCE with an agent step after the rows. */
+export const WITH_AGENT = SOURCE.replace("{ tools }", "{ tools, agent }").replace("return {", 'await agent({ name: "rest", task: "Append the rest" });\n  return {');
+
+/** The id of a row a sheet tool was given. */
+export const rowOf = (args: Json): string => (args as { id: string }).id;
+
+/** The one question a person is asked now. */
+export async function question(bench: Bench): Promise<Approval> {
+  const pending = await bench.project.store.listApprovals({ status: "pending" });
+  if (pending.length !== 1) throw new Error(`expected one question, found ${pending.length}`);
+  return pending[0]!;
+}
+
+/** Answers it, and waits until the run has ended or asks again. */
+export async function answer(bench: Bench, run: Run, decision: { approved: boolean; response?: Json }): Promise<Run> {
+  await (await bench.project.runtime()).decide((await question(bench)).id, { by: "Ada", ...decision });
+  return until(async () => {
+    const now = (await bench.project.store.getRun(run.id))!;
+    return now.status === "completed" || now.status === "failed" || (now.status === "waiting" && (await bench.project.store.isAsking(run.id))) ? now : null;
+  }, "the run to go on");
 }

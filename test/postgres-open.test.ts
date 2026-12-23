@@ -58,7 +58,7 @@ function startProcess(url: string): Promise<{ code: number | null; stderr: strin
 it("the schema cannot change without its version", () => {
   // A database at SCHEMA_VERSION is never migrated again, so a change that keeps the version never reaches it.
   const shape = createHash("sha256").update(JSON.stringify([SCHEMA, ADDED_COLUMNS, IMMUTABILITY, ROW_SECURITY])).digest("hex").slice(0, 16);
-  expect({ version: SCHEMA_VERSION, shape }, "the schema changed: raise SCHEMA_VERSION, then update the shape here").toEqual({ version: 4, shape: "1fbf1c076b14a260" });
+  expect({ version: SCHEMA_VERSION, shape }, "the schema changed: raise SCHEMA_VERSION, then update the shape here").toEqual({ version: 5, shape: "15a76d5edeb31628" });
 });
 
 it("a SQLite store records its schema version once", async () => {

@@ -9,9 +9,12 @@
 - Fixed: a write that failed could be sent twice. A tool can make its write and then fail, and MCP does not say which it was; a script that tried again, or an agent that finished the run, made the write a second time. It affects 0.3.1 and earlier. When the same write comes again in the same run, a person is now asked whether the first one happened, as after a crash. Nobody is asked for a tool that may be called again, which now gets the idempotency key of the first try, nor for a platform's callback that answers `error`, which by contract had no effect. If a script of yours tries a write again by itself, list the tool in `idempotent` when its server can take it twice. Library: a transport that knows a failed call had no effect says so with `new ToolFailure(message, code, true)`.
 - Fixed, from the same review of what a run may send again:
   - Resuming a run after its user reconnected made every call that had failed in it again, a write included, and not only the one that needed the connection.
+  - An agent whose client stopped waiting for a slow write, and made it again, sent it twice. It now gets the answer to the first. Two alike sent at once wait for a person.
+  - An agent step could end while one of its writes was still under way, and its result was lost. The step now waits for it.
   - When two of an agent's writes were in doubt at once, the answer about one was taken for both. Each is asked about.
   - An agent that ended normally after one of its writes was left without an answer closed its step, and nobody was asked about the write.
   - An agent that finished a run could repeat a write that an earlier `agent()` step had made. It is answered from the journal, and the agent is shown those calls.
+  - A script that made one write twice, and failed the second time, had the agent that took over told that its write was made, when the second one may not have been. A person is asked.
   - Refusing to send a write in doubt again ended the step as `TOOL_ERROR`, which let the fallback agent take over. It is `APPROVAL_REJECTED` now, like any other no, and no agent follows it.
 
 ## 0.3.1, 2026-12-21

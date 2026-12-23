@@ -401,31 +401,31 @@ export class Store {
 
   /** Inserting is the fence: two executors cannot both open the same step. */
   async openStep(
-    step: Pick<Step, "runId" | "seq" | "kind" | "name" | "sig" | "effect" | "status" | "input"> & { approvalId?: string | null; error?: SerializedError },
+    step: Pick<Step, "runId" | "seq" | "kind" | "name" | "sig" | "effect" | "status" | "input"> & { approvalId?: string | null; error?: SerializedError; key?: string },
     sql: Sql = this.db,
   ): Promise<void> {
     const now = Date.now();
     await sql.exec(
-      `INSERT INTO br_steps (tenant_id, run_id, seq, kind, name, sig, effect, status, input, approval_id, error, started_at, ended_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+      `INSERT INTO br_steps (tenant_id, run_id, seq, kind, name, sig, effect, status, input, approval_id, error, started_at, ended_at, sent_key)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
       [this.tenant, step.runId, step.seq, step.kind, step.name, step.sig, step.effect, step.status, enc(step.input), step.approvalId ?? null,
-        step.error ? enc(step.error) : null, now, step.status === "error" ? now : null],
+        step.error ? enc(step.error) : null, now, step.status === "error" ? now : null, step.key ?? null],
     );
   }
 
   async moveStep(
     runId: string, seq: number, from: Step["status"],
-    to: { status: Step["status"]; output?: Json; error?: SerializedError; approvalId?: string; usage?: { inputTokens: number; outputTokens: number; costUsd: number | null } },
+    to: { status: Step["status"]; output?: Json; error?: SerializedError; approvalId?: string; key?: string; usage?: { inputTokens: number; outputTokens: number; costUsd: number | null } },
     sql: Sql = this.db,
   ): Promise<void> {
     const ended = to.status === "done" || to.status === "error" ? Date.now() : null;
     const changed = await sql.exec(
       `UPDATE br_steps SET status = $5, output = $6, error = $7, approval_id = COALESCE($8, approval_id), ended_at = $9,
-         started_at = CASE WHEN $5 = 'intent' THEN $13 ELSE started_at END,
+         started_at = CASE WHEN $5 = 'intent' THEN $13 ELSE started_at END, sent_key = COALESCE($14, sent_key),
          input_tokens = input_tokens + $10, output_tokens = output_tokens + $11, cost_usd = cost_usd + $12
        WHERE tenant_id = $1 AND run_id = $2 AND seq = $3 AND status = $4`,
       [this.tenant, runId, seq, from, to.status, to.output === undefined ? null : enc(to.output), to.error ? enc(to.error) : null, to.approvalId ?? null,
-        ended, to.usage?.inputTokens ?? 0, to.usage?.outputTokens ?? 0, to.usage ? to.usage.costUsd : 0, Date.now()],
+        ended, to.usage?.inputTokens ?? 0, to.usage?.outputTokens ?? 0, to.usage ? to.usage.costUsd : 0, Date.now(), to.key ?? null],
     );
     if (changed !== 1) throw new ByroteError("STATE", `step ${runId}#${seq} is no longer ${from}: another executor holds this run`);
   }
@@ -443,37 +443,39 @@ export class Store {
   /** Each time this run tried one exact call, oldest first: by its script, or by an agent in one of its steps. */
   async attempts(runId: string, tool: string, args: Json): Promise<Attempt[]> {
     const rows = await this.db.query(
-      `SELECT s.seq AS seq, -1 AS n, s.status AS status, s.error AS error, s.status AS step_status, a.status AS answer
+      `SELECT s.seq AS seq, -1 AS n, s.status AS status, s.error AS error, s.status AS step_status, a.status AS answer, s.sent_key AS sent_key
          FROM br_steps s LEFT JOIN br_approvals a ON a.tenant_id = s.tenant_id AND a.id = s.approval_id AND a.kind = 'in_doubt'
          WHERE s.tenant_id = $1 AND s.run_id = $2 AND s.sig = $3
        UNION ALL
-       SELECT c.seq AS seq, c.n AS n, c.status AS status, c.error AS error, s.status AS step_status, NULL AS answer
+       SELECT c.seq AS seq, c.n AS n, c.status AS status, c.error AS error, s.status AS step_status, a.status AS answer, c.sent_key AS sent_key
          FROM br_agent_calls c JOIN br_steps s ON s.tenant_id = c.tenant_id AND s.run_id = c.run_id AND s.seq = c.seq
+         LEFT JOIN br_approvals a ON a.tenant_id = c.tenant_id AND a.id = c.approval_id
          WHERE c.tenant_id = $1 AND c.run_id = $2 AND c.sig = $4
        ORDER BY seq, n`,
       [this.tenant, runId, signature(`tool:${tool}`, args), signature(tool, args)],
     );
     return rows.map((row) => ({
       seq: Number(row.seq), n: Number(row.n) < 0 ? null : Number(row.n), status: row.status as Attempt["status"], error: dec<SerializedError>(row.error),
-      stepFailed: row.step_status === "error", answer: (row.answer as Attempt["answer"]) ?? null,
+      stepFailed: row.step_status === "error", answer: (row.answer as Attempt["answer"]) ?? null, key: (row.sent_key as string | null) ?? null,
     }));
   }
 
   /** The intent of one agent call, on disk before the call leaves. Inserting is the fence, as for steps. */
-  async openAgentCall(call: Pick<AgentCall, "runId" | "seq" | "n" | "tool" | "sig" | "effect" | "input"> & { status?: "intent" | "error"; error?: SerializedError }): Promise<void> {
+  async openAgentCall(call: Pick<AgentCall, "runId" | "seq" | "n" | "tool" | "sig" | "effect" | "input"> & { status?: "intent" | "error"; error?: SerializedError; key?: string }): Promise<void> {
     const now = Date.now();
     await this.db.exec(
-      `INSERT INTO br_agent_calls (tenant_id, run_id, seq, n, tool, sig, effect, status, input, error, started_at, ended_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      `INSERT INTO br_agent_calls (tenant_id, run_id, seq, n, tool, sig, effect, status, input, error, started_at, ended_at, sent_key)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
       [this.tenant, call.runId, call.seq, call.n, call.tool, call.sig, call.effect, call.status ?? "intent", enc(call.input), call.error ? enc(call.error) : null,
-        now, call.status === "error" ? now : null],
+        now, call.status === "error" ? now : null, call.key ?? null],
     );
   }
 
-  async settleAgentCall(runId: string, seq: number, n: number, to: { status: "done"; output: Json } | { status: "error"; error: SerializedError }): Promise<void> {
+  /** `approvalId`: a person answered for it. */
+  async settleAgentCall(runId: string, seq: number, n: number, to: { status: "done"; output: Json } | { status: "error"; error: SerializedError }, approvalId?: string): Promise<void> {
     const changed = await this.db.exec(
-      `UPDATE br_agent_calls SET status = $5, output = $6, error = $7, ended_at = $8 WHERE tenant_id = $1 AND run_id = $2 AND seq = $3 AND n = $4 AND status = 'intent'`,
-      [this.tenant, runId, seq, n, to.status, to.status === "done" ? enc(to.output) : null, to.status === "error" ? enc(to.error) : null, Date.now()],
+      `UPDATE br_agent_calls SET status = $5, output = $6, error = $7, ended_at = $8, approval_id = $9 WHERE tenant_id = $1 AND run_id = $2 AND seq = $3 AND n = $4 AND status = 'intent'`,
+      [this.tenant, runId, seq, n, to.status, to.status === "done" ? enc(to.output) : null, to.status === "error" ? enc(to.error) : null, Date.now(), approvalId ?? null],
     );
     if (changed !== 1) throw new ByroteError("STATE", `agent call ${runId}#${seq}.${n} is no longer pending: another executor holds this run`);
   }
@@ -786,6 +788,8 @@ const toAgentCall = (row: Row): AgentCall => ({
   error: dec(row.error),
   startedAt: Number(row.started_at),
   endedAt: row.ended_at as number | null,
+  approvalId: (row.approval_id as string | null) ?? null,
+  key: (row.sent_key as string | null) ?? null,
 });
 
 const toStep = (row: Row): Step => ({
@@ -805,6 +809,7 @@ const toStep = (row: Row): Step => ({
   inputTokens: Number(row.input_tokens),
   outputTokens: Number(row.output_tokens),
   costUsd: row.cost_usd === null ? null : Number(row.cost_usd),
+  key: (row.sent_key as string | null) ?? null,
 });
 
 const toApproval = (row: Row): Approval => ({

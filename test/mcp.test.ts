@@ -46,6 +46,35 @@ it.each(ERAS)("the endpoint for spawned agents needs its one-off token, on %s", 
   await endpoint.close();
 });
 
+it.each(ERAS)("the endpoint tells a call that its client stopped waiting for it, on %s", async (_version, mode) => {
+  const world = new World();
+  /** Whether the client had left by the time the answer was ready. */
+  const left: Record<string, boolean> = {};
+  const endpoint = await serveHttp(world.tools, async (_tool, args, gone) => {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    left[(args as { id: string }).id] = gone!.aborted;
+    return "late";
+  });
+  const connect = async () => {
+    const client = new Client({ name: "agent", version: "1" }, { versionNegotiation: { mode } });
+    await client.connect(new StreamableHTTPClientTransport(new URL(endpoint.url), { requestInit: { headers: { authorization: `Bearer ${endpoint.token}` } } }));
+    return client;
+  };
+  const call = (client: Client, id: string, timeout: number) => client.callTool({ name: "sheet__append", arguments: { id, euros: 1 } }, { timeout }).then(() => "answered", () => "gave up");
+  const [one, other] = [await connect(), await connect()];
+  expect(await call(one, "a", 100)).toBe("gave up");
+  expect(await until(async () => "a" in left && left, "the first call to end")).toEqual({ a: true });
+  expect(await call(other, "same number, later", 100)).toBe("gave up");
+  await until(async () => "same number, later" in left, "the second call to end");
+  expect(left["same number, later"]).toBe(true);
+  // Both clients count their requests from the same number, so the endpoint cannot always tell whose call it was.
+  // It then says nothing, rather than telling a client that still waits for its answer.
+  expect(await Promise.all([call(one, "b", 100), call(other, "c", 5000)])).toEqual(["gave up", "answered"]);
+  expect(left.c).toBe(false);
+  await Promise.all([one.close(), other.close()]);
+  await endpoint.close();
+});
+
 describe("the Anthropic provider, against a scripted API", () => {
   const before = { key: process.env.ANTHROPIC_API_KEY, url: process.env.ANTHROPIC_BASE_URL };
   let close = () => {};

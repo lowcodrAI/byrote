@@ -56,7 +56,7 @@ def byrote_callback():
 - `raise RateLimited(retry_after_s=30)`: byrote waits and calls again, even for a write.
 - A write that partly happened must not raise `ToolError`. Let any other exception escape: the outcome stays unknown, and byrote asks a person instead of guessing.
 
-`ctx.idempotency_key` is the same for one tenant, run and step every time: a tool that honours it can be marked `idempotent=True`, and byrote retries it after a crash instead of asking. `ctx.delivery` is the same on every retry of one delivery: use it to drop repeated events.
+`ctx.idempotency_key` is the same for one tenant, run and step every time: a tool that honours it can be marked `idempotent=True`, and byrote retries it after a crash instead of asking. A later step that makes the same write again, after a try that ended without an answer, then carries the key of that try: answer a key you have seen with the result it had. `ctx.delivery` is the same on every retry of one delivery: use it to drop repeated events.
 
 ## Recording your own agent
 

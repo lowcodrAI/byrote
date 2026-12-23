@@ -191,6 +191,9 @@ export interface AgentCall {
   error: SerializedError | null;
   startedAt: number;
   endedAt: number | null;
+  /** The question a person answered about this call. */
+  approvalId: string | null;
+  key: string | null;
 }
 
 export type StepKind = "tool" | "llm" | "approval" | "agent";
@@ -208,6 +211,8 @@ export interface Step {
   output: Json | null;
   error: SerializedError | null;
   approvalId: string | null;
+  /** The idempotency key this write left with. Null for a read, and for a write of 0.3.1 or earlier. */
+  key: string | null;
   startedAt: number;
   endedAt: number | null;
   inputTokens: number;
@@ -223,8 +228,9 @@ export interface Attempt {
   error: SerializedError | null;
   /** The step it belongs to has failed. */
   stepFailed: boolean;
-  /** What a person answered, when this step asked whether the write had happened. */
+  /** What a person answered, when asked whether the write had happened. */
   answer: ApprovalStatus | null;
+  key: string | null;
 }
 
 export type ApprovalKind = "version" | "tool" | "step" | "in_doubt";

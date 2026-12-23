@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "tool-call.json",
   "title": "tool.call",
-  "description": "Run one call with the tenant's or the user's credentials. idempotency_key is the same for one tenant, run and step, every time.",
+  "description": "Run one call with the tenant's or the user's credentials. idempotency_key is the same for one tenant, run and step, every time. For a tool marked idempotent, a later step that makes the same write again, after a try that ended without an answer, carries the key of that try.",
   "type": "object",
   "properties": {
     "type": {

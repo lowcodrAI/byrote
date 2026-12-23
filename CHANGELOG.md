@@ -10,6 +10,7 @@
 - Fixed, from the same review of what a run may send again:
   - Resuming a run after its user reconnected made every call that had failed in it again, a write included, and not only the one that needed the connection.
   - When two of an agent's writes were in doubt at once, the answer about one was taken for both. Each is asked about.
+  - An agent that ended normally after one of its writes was left without an answer closed its step, and nobody was asked about the write.
   - An agent that finished a run could repeat a write that an earlier `agent()` step had made. It is answered from the journal, and the agent is shown those calls.
   - Refusing to send a write in doubt again ended the step as `TOOL_ERROR`, which let the fallback agent take over. It is `APPROVAL_REJECTED` now, like any other no, and no agent follows it.
 

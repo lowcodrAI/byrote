@@ -337,11 +337,14 @@ describe.each(DATABASES)("a write that failed and comes again in the same run, o
   it("keeps the key of a try that was cut off, whatever failed after it", async () => {
     const same = { id: "c", euros: 1 };
     let connected = false;
+    let sent = () => undefined as void;
+    const underway = new Promise<void>((resolve) => (sent = resolve));
     bench = await open({
       database,
       trace: (world) => traceOf(world, [["shop.list", {}], ["sheet.append", { id: "a", euros: 12 }], ["sheet.append", { id: "b", euros: 34.5 }], ["sheet.upsert", { id: "z", euros: 0 }]]),
       provider: agent(async (request) => {
         const first = request.call("sheet.upsert", same).catch(() => null);
+        await underway;
         await request.call("sheet.upsert", same).catch(() => null);
         await request.call("sheet.append", { id: "d", euros: 2 });
         await first;
@@ -357,6 +360,7 @@ describe.each(DATABASES)("a write that failed and comes again in the same run, o
     bench.world.answer = (name) => {
       if (name !== "sheet.upsert" || row(bench.world.sent.at(-1)!.args) !== "c" || tries++ > 1) return answerOf(name);
       if (tries === 2) throw new ToolFailure("the sheet is locked");
+      sent();
       return new Promise(() => undefined) as unknown as Json;
     };
     const failed = await runOnce(bench);

@@ -567,8 +567,7 @@ class Journal {
         : agentCalls.filter((each) => each.seq === step.seq))).filter((each) => each.effect === "write");
       const last = new Map(writes.map((each) => [each.sig, each.status]));
       const done = writes.filter((each) => each.status === "done");
-      // Made once, then failed: an agent that makes it once more may mean either, so the journal does not answer for it.
-      const finished = done.filter((each) => last.get(each.sig) !== "error").map(({ sig, output }) => ({ sig, output }));
+      const finished = done.map(({ sig, output }) => ({ sig, output }));
       const madeOnce = new Set(done.filter((each) => last.get(each.sig) === "error").map((each) => each.sig));
       const entry = (at: string, name: string, each: Pick<Step, "status" | "input" | "output" | "error">) =>
         `#${at} ${name} ${each.status} input=${clip(each.input)}${each.output === null ? "" : ` output=${clip(each.output)}`}${each.error ? ` error=${each.error.code}: ${each.error.message}` : ""}`;
@@ -636,16 +635,20 @@ class Journal {
     let stopped: AgentStop | null = null;
     /** By signature, the write of this kind the agent has no answer to yet: whether it was made. */
     const underWay = new Map<string, Promise<boolean>>();
-    /** Writes a person said to send, and that are not sent yet. */
-    const sendable = new Set(calls.filter((each) => each.status === "error" && each.approvalId).map((each) => each.sig));
+    /** Writes a person said to send, and that have not been sent since. Each yes is good for one. */
+    const sendable = new Set([...new Map(calls.map((each) => [each.sig, each])).values()].filter((each) => each.status === "error" && each.approvalId).map((each) => each.sig));
     const allAnswered = async () => {
       while (underWay.size) await Promise.all(underWay.values());
     };
     const make = async (name: string, args: Json, effect: Effect, callSig: string, before?: Promise<boolean>): Promise<Json> => {
       const overlaps = await before;
       if (stopped) throw new Error("the step has stopped");
+      const madeOnce = plan.madeOnce?.has(callSig) ?? false;
+      // Made once, then failed: this call may mean either of the two, so the journal cannot answer for it yet.
+      let failed = madeOnce ? await this.failedBefore(name, args, true) : null;
+      const released = sendable.delete(callSig);
       // A write that already happened, in this step or earlier in the run, is answered from the journal.
-      const done = effect === "write" ? reuse.findIndex((each) => each.sig === callSig) : -1;
+      const done = effect === "write" && !failed && !released ? reuse.findIndex((each) => each.sig === callSig) : -1;
       if (done >= 0) return reuse.splice(done, 1)[0]!.output;
       const n = next++;
       const decision = authorize({ tool: name, args, effect }, this.policy);
@@ -654,13 +657,11 @@ class Journal {
         await store.openAgentCall({ runId: run, seq, n, tool: name, sig: callSig, effect, input: args, status: "error", error: { code: "POLICY_DENIED", message: `${name} ${why}: ${decision.reason}` } });
         throw new Error(`${name} ${why} (${decision.reason}). Do not retry it; report it instead.`);
       }
-      const madeOnce = plan.madeOnce?.has(callSig) ?? false;
       let doubt = "";
       if (effect === "write" && !this.repeatable(name)) {
-        const failed = await this.failedBefore(name, args, madeOnce);
+        failed ??= await this.failedBefore(name, args);
         if (failed) doubt = whyUnknown(failed, madeOnce);
-        else if (overlaps && !sendable.has(callSig)) doubt = "It had not waited for the answer to the first one, which was made.";
-        sendable.delete(callSig);
+        else if (overlaps) doubt = "It had not waited for the answer to the first one, which was made.";
       }
       const key = effect === "write" ? await this.keyFor(name, args, seq, n) : this.ownKey(seq, n);
       if (stopped) throw new Error("the step has stopped");
@@ -693,8 +694,9 @@ class Journal {
           });
           const ended = mine.then(() => true, () => false);
           underWay.set(callSig, ended);
-          void ended.then(() => underWay.get(callSig) === ended && underWay.delete(callSig));
-          return mine;
+          const over = ended.then(() => void (underWay.get(callSig) === ended && underWay.delete(callSig)));
+          // The agent has its answer only once the write is no longer under way: one it makes next did wait for it.
+          return over.then(() => mine);
         },
       });
       await allAnswered();

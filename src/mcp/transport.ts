@@ -56,6 +56,7 @@ export interface CallContext {
  */
 export interface ToolTransport {
   tools(): ToolDef[];
+  /** Has to settle: give each call a timeout. An agent step waits for its writes, and a call that never ends holds the run. */
   invoke(permit: Permit, tool: string, args: Json, options?: { idempotencyKey?: string; timeoutMs?: number; context?: CallContext }): Promise<Json>;
   close(): Promise<void>;
 }

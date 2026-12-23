@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ByroteError, ToolFailure, type Json } from "./api.js";
-import { activate, answer, DATABASES, open, question, rowOf as row, runOnce, SOURCE, stubAgent as agent, traceOf, WITH_AGENT, type Bench } from "./helpers.js";
+import { activate, answer, DATABASES, open, question, rowOf as row, runOnce, SOURCE, stubAgent as agent, tenant, traceOf, WITH_AGENT, type Bench } from "./helpers.js";
+import { signature } from "../src/canonical.js";
+import { Store } from "../src/store.js";
 
 /** Tries a write a second time when the first try failed, as a careful script would. */
 const RETRY = SOURCE.replace(
@@ -288,31 +290,56 @@ describe.each(DATABASES)("a write that failed and comes again in the same run, o
     expect(rows()).toEqual(["a", "b", "z", "c", "c"]);
   });
 
-  it("waits for a person when it was made once, then failed, and the agent that takes over makes it", async () => {
-    for (const failure of [new ToolFailure("the sheet is locked"), new ToolFailure("the month is closed", undefined, true)]) {
-      for (const made of [true, false]) {
-        const told: Json[] = [];
-        bench = await open({
-          database, config: { onFailure: { "*": "agent" } },
-          provider: agent(async (request) => {
-            told.push(await request.call("sheet.append", { id: "a", euros: 12 }));
-            return "The second row is in.";
-          }),
-        });
-        await activate(bench);
-        bench.world.items = [{ id: "a", cents: 1200 }, { id: "a", cents: 1200 }];
-        let tries = 0;
-        bench.world.before = (tool) => {
-          if (tool === "sheet.append" && ++tries === 2) throw failure;
-        };
-        const run = await runOnce(bench);
-        expect([run.status, rows(), told]).toEqual(["waiting", ["a"], []]);
-        expect(((await question(bench)).details as { reason: string }).reason).toContain("made once earlier in this run, and failed the next time");
-        const done = await answer(bench, run, { approved: true, ...(made ? { response: { alreadyDone: true, output: { ok: true } } } : {}) });
-        expect([done.status, rows(), told]).toEqual(["completed", made ? ["a"] : ["a", "a"], [{ ok: true }]]);
-        await bench.project.close();
-      }
-    }
+  // The agent may make what is left, or go through the whole list again. One yes is one write either way.
+  describe.each([["what is left", 1], ["both again", 2]] as const)("when it was made once, then failed, and the agent that takes over makes %s", (_what, calls) => {
+    const openWith = async (tool: "sheet.append" | "sheet.upsert", failure: ToolFailure) => {
+      const told: Json[] = [];
+      bench = await open({
+        database, config: { onFailure: { "*": "agent" } },
+        trace: (world) => traceOf(world, [["shop.list", {}], [tool, { id: "a", euros: 12 }], [tool, { id: "b", euros: 34.5 }]]),
+        provider: agent(async (request) => {
+          for (let i = 0; i < calls; i++) told.push(await request.call(tool, { id: "a", euros: 12 }));
+          return "Both rows are in.";
+        }),
+      });
+      await activate(bench, SOURCE.replace("sheet.append", tool));
+      bench.world.items = [{ id: "a", cents: 1200 }, { id: "a", cents: 1200 }];
+      let tries = 0;
+      bench.world.before = (name) => {
+        if (name === tool && ++tries === 2) throw failure;
+      };
+      return told;
+    };
+
+    it.each([
+      ["it was made", new ToolFailure("the sheet is locked"), true], ["it was not made", new ToolFailure("the sheet is locked"), false],
+      ["it was not made, as its source had said", new ToolFailure("the month is closed", undefined, true), false],
+    ] as const)("a person says that %s", async (_answer, failure, made) => {
+      const told = await openWith("sheet.append", failure);
+      const run = await runOnce(bench);
+      expect([run.status, rows(), told]).toEqual(["waiting", ["a"], []]);
+      expect(((await question(bench)).details as { reason: string }).reason).toContain("made once earlier in this run, and failed the next time");
+      const done = await answer(bench, run, { approved: true, ...(made ? { response: { alreadyDone: true, output: { ok: true } } } : {}) });
+      expect([done.status, rows(), told]).toEqual(["completed", made ? ["a"] : ["a", "a"], Array(calls).fill({ ok: true })]);
+    });
+
+    it("nobody is asked for a tool that may be called again", async () => {
+      const told = await openWith("sheet.upsert", new ToolFailure("the sheet is locked"));
+      expect([(await runOnce(bench)).status, rows(), told]).toEqual(["completed", ["a", "a"], Array(calls).fill({ ok: true })]);
+    });
+  });
+
+  it("is not answered for by another tenant's person", async () => {
     bench = await open({ database });
+    const { store } = bench.project;
+    const other = new Store(store.db, tenant());
+    const args = { id: "c", euros: 1 };
+    const asked = await other.createApproval({ kind: "in_doubt", workflow: "sync", version: 1, sig: "x", title: "Did it happen?", details: null });
+    await other.decide(asked, { approved: true, by: "Eve" });
+    const run = `run_${tenant()}`;
+    await store.openStep({ runId: run, seq: 0, kind: "agent", name: "rest", sig: "x", effect: "write", status: "intent", input: null });
+    await store.openAgentCall({ runId: run, seq: 0, n: 0, tool: "sheet.append", sig: signature("sheet.append", args), effect: "write", input: args });
+    await store.settleAgentCall(run, 0, 0, { status: "error", error: { code: "TOOL_ERROR", message: "locked" } }, asked);
+    expect(await store.attempts(run, "sheet.append", args)).toMatchObject([{ n: 0, answer: null }]);
   });
 });

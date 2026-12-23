@@ -57,6 +57,41 @@ describe.each(DATABASES)("an agent's writes that overlap, on %s", (database) => 
     bench = await open({ database });
   });
 
+  it("are two, and nobody is asked, when the agent had the answer to the first one", async () => {
+    bench = await open({ database, provider: agent(async (request) => { await request.call("sheet.append", C); await request.call("sheet.append", C); return "checked"; }) });
+    await activate(bench, WITH_AGENT);
+    expect([(await runOnce(bench)).status, rows()]).toEqual(["completed", ["c", "c"]]);
+  });
+
+  it("wait for a person once for each one more than the first", async () => {
+    bench = await open({ database, provider: agent(async (request) => { await Promise.all([1, 2, 3].map(() => request.call("sheet.append", C))); return "checked"; }) });
+    await activate(bench, WITH_AGENT);
+    let run = await runOnce(bench);
+    for (const sent of [["c"], ["c", "c"]]) {
+      expect([run.status, rows()]).toEqual(["waiting", sent]);
+      run = await answer(bench, run, { approved: true });
+    }
+    expect([run.status, rows()]).toEqual(["completed", ["c", "c", "c"]]);
+  });
+
+  it("are sent once for each yes, also when the step has to ask about another one after that", async () => {
+    bench = await open({
+      database,
+      provider: agent(async (request) => {
+        await Promise.all([request.call("sheet.append", C), request.call("sheet.append", C)]);
+        await request.call("sheet.append", D);
+        return "checked";
+      }),
+    });
+    await activate(bench, WITH_AGENT);
+    bench.world.before = (tool, args) => {
+      if (tool === "sheet.append" && row(args) === "d") throw new Error("socket hang up");
+    };
+    const run = await answer(bench, await runOnce(bench), { approved: true });
+    expect([run.status, rows(), ((await question(bench)).details as { args: object }).args]).toEqual(["waiting", ["c", "c"], D]);
+    expect([(await answer(bench, run, { approved: true, response: { alreadyDone: true } })).status, rows()]).toEqual(["completed", ["c", "c"]]);
+  });
+
   it("wait for a person when two alike were sent at once and the first failed, unless its source says that nothing was done", async () => {
     for (const vouched of [false, true]) {
       bench = await open({ database, provider: agent(async (request) => { await Promise.allSettled([request.call("sheet.append", C), request.call("sheet.append", C)]); return "checked"; }) });
@@ -84,6 +119,24 @@ describe.each(DATABASES)("an agent's writes that overlap, on %s", (database) => 
     };
     expect((await runOnce(bench)).status).toBe("waiting");
     expect((await question(bench)).details).toMatchObject({ args: C });
+    await bench.project.close();
+
+    // The same when it waited for the first of two alike, and only the second is still out.
+    bench = await open({ database, provider: agent(async (request) => {
+      const first = request.call("sheet.append", C).catch(() => null);
+      void request.call("sheet.append", C).catch(() => null);
+      await first;
+      return "checked";
+    }) });
+    await activate(bench, WITH_AGENT);
+    let tries = 0;
+    bench.world.before = async (tool, args) => {
+      if (tool !== "sheet.append" || row(args) !== "c") return;
+      if (tries++ === 0) throw new ToolFailure("the sheet is locked", undefined, true);
+      await later(200);
+      throw new Error("socket hang up");
+    };
+    expect([(await runOnce(bench)).status, tries]).toEqual(["waiting", 2]);
     await bench.project.close();
 
     // One loses its answer, the other is slow: by the time a person reads the question, the slow one is in.

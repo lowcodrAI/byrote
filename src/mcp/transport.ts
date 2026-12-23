@@ -172,11 +172,13 @@ const REFUSED_MODERN = new Set<number>([ProtocolErrorCode.UnsupportedProtocolVer
 
 /**
  * What the servers of the official SDKs say after the tool ran: they check what it returned, or cannot pass on its
- * question, and report that as they report any failure. The words are all there is to tell it by. A server that says
- * something else is believed, and a tool that happens to say this costs a person one question.
+ * question, and report that as they report any failure. The words are all there is to tell it by: these are the ones of
+ * the TypeScript SDK since 1.12 and of the Python SDK's low-level server. Python's FastMCP uses one sentence for this
+ * and for a tool that crashed, so it is believed, like a server that says something of its own. A tool that happens to
+ * say this costs a person one question.
  */
-const ANSWER_REFUSED = /^(?:MCP error -?\d+: )?(?:Output validation error|Invalid tools\/call result)\b/;
-const QUESTION_REFUSED = /^(?:MCP error -?\d+: )?Cannot request input '/;
+const ANSWER_REFUSED = /^(?:MCP error -?\d+: )*(?:Output validation error|Invalid tools\/call result|Invalid structured content for tool |Tool .+ has an output schema but no structured content|Unexpected return type from tool)/;
+const QUESTION_REFUSED = /^(?:MCP error -?\d+: )*(?:Cannot request input '|Client does not support )/;
 
 /** What a failed call says about the outside world: that nothing happened, or that nobody knows. */
 function outcomeOf(tool: ToolDef, error: unknown, modern: boolean): Error {

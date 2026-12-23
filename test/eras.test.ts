@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AnswerRefused, connectServers, ToolAsks, ToolFailure, type ToolTransport } from "../src/mcp/transport.js";
 import { authorize } from "../src/policy.js";
 import type { Json } from "../src/types.js";
-import { activate, open, runOnce } from "./helpers.js";
+import { activate, open, runOnce, SOURCE, traceOf } from "./helpers.js";
 
 // MCP has two protocols: up to revision 2025-11-25 a client opens with `initialize`, from 2026-07-28 on every request
 // stands alone. A server may speak one or both. Whichever it is, a write leaves byrote once.
@@ -141,6 +141,35 @@ describe("a write that was made", () => {
     expect(error).toBeInstanceOf(AnswerRefused);
     expect(error.message).toMatch(/^the server refused its own tool's answer \((Invalid tools\/call result|Output validation error): /);
     expect(log()).toEqual(["start", name.slice(4)]);
+  });
+
+  it.each([
+    ["Output validation error: 'twelve' is not of type 'number'", AnswerRefused],
+    ["Unexpected return type from tool: int", AnswerRefused],
+    ["MCP error -32602: Output validation error: Invalid structured content for tool pay: []", AnswerRefused],
+    ["MCP error -32602: Invalid structured content for tool pay: []", AnswerRefused],
+    ["MCP error -32602: Tool pay has an output schema but no structured content was provided", AnswerRefused],
+    ["MCP error -32602: MCP error -32602: Invalid tools/call result: []", AnswerRefused],
+    ["Client does not support form elicitation.", ToolAsks],
+    // Before the tool ran, or in the server's own words: that is a no.
+    ["MCP error -32602: Input validation error: Invalid arguments for tool pay: []", ToolFailure],
+    ["The account is closed. Output validation error", ToolFailure],
+  ])("is in doubt or not by what the server says: %s", async (message, outcome) => {
+    const json = { "content-type": "application/json" };
+    const asResult = await byHand("old", (response, id) => void response.writeHead(200, json).end(JSON.stringify({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: message }] } })));
+    expect(await failure(asResult.mcp, "bank.pay")).toBeInstanceOf(outcome);
+    const asError = await byHand("old", (response, id) => void response.writeHead(200, json).end(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32602, message } })));
+    expect(await failure(asError.mcp, "bank.pay")).toBeInstanceOf(outcome);
+  });
+
+  it("is a failed step like another when the tool may be called again", async () => {
+    const bench = await open({ trace: (world) => traceOf(world, [["shop.list", {}], ["sheet.upsert", { id: "a", euros: 12 }], ["sheet.upsert", { id: "b", euros: 34.5 }]]) });
+    await activate(bench, SOURCE.replace("sheet.append", "sheet.upsert"));
+    bench.world.before = (tool) => { if (tool === "sheet.upsert") throw new AnswerRefused("Output validation error: no total"); };
+    // Not TOOL_UNAVAILABLE, which is a lost connection: nothing may take over from that one.
+    expect(await runOnce(bench)).toMatchObject({ status: "failed", error: { code: "TOOL_ERROR" } });
+    expect(await bench.project.store.listApprovals({ kind: "in_doubt" })).toEqual([]);
+    await bench.project.close();
   });
 
   it("waits for a person then, who reads why", async () => {

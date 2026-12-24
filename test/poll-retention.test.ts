@@ -50,16 +50,16 @@ describe.each(DATABASES)("what a poll has seen, on %s", (database) => {
     await up();
     await down();
   };
-  const begin = async () => {
-    bench = await open({ database });
+  const begin = async (retentionDays = 30) => {
+    bench = await open({ database, config: { retentionDays } });
     await activate(bench, WITH_ITEM, { trigger: POLL });
     await up();
     await until(async () => (await bench.project.store.listRuns({ status: "completed" })).length === 2, "the first two");
     await down();
   };
 
-  it("is not run again after a month away, though the runs themselves are gone", async () => {
-    await begin();
+  it.each([1, 30])("is not run again after a month away, though the runs themselves are gone: retention of %i days", async (retentionDays) => {
+    await begin(retentionDays);
     const [a, b] = bench.world.items;
     await daysAway(40);
     // Also what happens between two polls that are further apart than retention.
@@ -89,12 +89,14 @@ describe.each(DATABASES)("what a poll has seen, on %s", (database) => {
   });
 
   it("is not run again after an upgrade from a version that kept no time of a poll", async () => {
-    await begin();
+    await begin(1);
     const [a, b] = bench.world.items;
     await sql(`DELETE FROM br_trigger_seen WHERE tenant_id = $1 AND item_key = 'polled'`);
+    // A long list is not marked in one go.
+    await sql(`UPDATE br_trigger_seen SET seen_at = seen_at - 60000 WHERE tenant_id = $1 AND item_key = (SELECT MIN(item_key) FROM br_trigger_seen WHERE tenant_id = $1 AND item_key LIKE 'poll:%')`);
     await daysAway(40);
     await (await bench.project.runtime()).prune(bench.project.config.retentionDays);
-    await listing(a!);
+    await listing();
     await listing(a!, b!);
     expect(await runs()).toEqual([]);
   });

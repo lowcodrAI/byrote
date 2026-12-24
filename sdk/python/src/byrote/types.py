@@ -327,6 +327,7 @@ class Trigger2(TypedDict, total=False):
     type: Literal["cron"]
     schedule: str
     timezone: str
+    catchUp: bool
 
 
 class Trigger3(TypedDict, total=False):

@@ -268,14 +268,23 @@ export class Store {
   // ── runs ──────────────────────────────────────────────────────────────────
 
   /** Pins the run to a version for life. A repeated dedupe key returns the original run. */
-  async createRun(input: { workflow: string; version: number; trigger: string; input: Json; dedupeKey?: string; now?: number; actor?: string | null }): Promise<{ run: Run; created: boolean }> {
+  /** `slot`: the schedule this run is for, and which of its times. Both are stored or neither, so a time that has its run is never owed. */
+  async createRun(input: {
+    workflow: string; version: number; trigger: string; input: Json; dedupeKey?: string; now?: number; actor?: string | null; slot?: { schedule: string; at: number };
+  }): Promise<{ run: Run; created: boolean }> {
     const id = newId("run");
     const createdAt = Date.now();
-    const inserted = await this.db.exec(
+    const insert = (sql: Sql) => sql.exec(
       `INSERT INTO br_runs (tenant_id, id, workflow, version, status, trigger_kind, dedupe_key, input, script_now, created_at, actor)
        VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING`,
       [this.tenant, id, input.workflow, input.version, input.trigger, input.dedupeKey ?? null, enc(input.input), input.now ?? createdAt, createdAt, input.actor ?? null],
     );
+    const { slot } = input;
+    const inserted = !slot ? await insert(this.db) : await this.db.tx(async (sql) => {
+      // Only for the trigger the workflow still has: a worker that has not heard of a change brings nothing back.
+      await sql.exec(`UPDATE br_trigger_seen SET seen_at = $4 WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3 AND seen_at < $4`, [this.tenant, input.workflow, `armed:${slot.schedule}`, slot.at]);
+      return insert(sql);
+    });
     if (inserted === 1) return { run: (await this.getRun(id))!, created: true };
     const [row] = await this.db.query(`SELECT * FROM br_runs WHERE tenant_id = $1 AND workflow = $2 AND dedupe_key = $3`, [
       this.tenant, input.workflow, input.dedupeKey ?? null,
@@ -499,6 +508,31 @@ export class Store {
   }
 
   // ── triggers & retention ──────────────────────────────────────────────────
+
+  /**
+   * Until when this trigger was watched for this workflow, or null when it was not the one it had. Kept beside the
+   * seen items: what a trigger has seen of the clock is its last moment, not each one.
+   */
+  async watchedUntil(workflow: string, trigger: string): Promise<number | null> {
+    const [row] = await this.db.query(`SELECT seen_at FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3`, [this.tenant, workflow, `armed:${trigger}`]);
+    return row ? Number(row.seen_at) : null;
+  }
+
+  /**
+   * The trigger a workflow has now. The one before it is forgotten: set again after a pause, it owes nothing for the
+   * time between. Retention leaves the row alone, for a yearly schedule outlives a month of it.
+   */
+  async watch(workflow: string, trigger: string, until: number): Promise<void> {
+    const key = `armed:${trigger}`;
+    await this.db.tx(async (sql) => {
+      await sql.exec(`DELETE FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key LIKE 'armed:%' AND item_key <> $3`, [this.tenant, workflow, key]);
+      await sql.exec(
+        `INSERT INTO br_trigger_seen (tenant_id, workflow, item_key, seen_at) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (tenant_id, workflow, item_key) DO UPDATE SET seen_at = excluded.seen_at WHERE br_trigger_seen.seen_at < excluded.seen_at`,
+        [this.tenant, workflow, key, until],
+      );
+    });
+  }
 
   async hasSeen(workflow: string, key: string): Promise<boolean> {
     return (await this.db.query(`SELECT 1 AS yes FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3`, [this.tenant, workflow, key])).length > 0;

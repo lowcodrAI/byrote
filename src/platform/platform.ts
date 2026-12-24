@@ -333,7 +333,14 @@ export class Platform {
     const project = await this.tenant(tenant);
     const worker = await project.worker((event) => this.options.onEvent?.(tenant, event));
     this.workers.set(tenant, worker);
-    await worker.start();
+    try {
+      await worker.start();
+    } catch (error) {
+      // In the map it counts as running, and nobody would start this tenant again.
+      if (this.workers.get(tenant) === worker) this.workers.delete(tenant);
+      await worker.stop();
+      throw error;
+    }
   }
 
   /** The outbox, at least once: an event stays due until the platform answers 2xx. */

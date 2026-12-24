@@ -63,7 +63,8 @@ export class Worker {
       const removed = await this.deps.runtime.prune(this.deps.config.retentionDays);
       if (removed.runs || removed.traces) this.emit({ type: "pruned", message: `${removed.runs} runs, ${removed.steps} steps, ${removed.traces} traces` });
     };
-    await prune();
+    // The triggers are armed by now. Old runs that stay a day longer are no reason to give them up.
+    await prune().catch((error: Error) => this.emit({ type: "error", message: `retention could not run: ${error.message}` }));
     if (this.stopping) return null;
     this.every(DAY_MS, prune);
     if (port === undefined) return null;

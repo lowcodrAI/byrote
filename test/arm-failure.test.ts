@@ -28,6 +28,22 @@ it("a database error while one workflow is armed leaves the others armed, and th
   }
 });
 
+it("a database error in retention leaves the worker started", async () => {
+  const bench = await open();
+  const events: WorkerEvent[] = [];
+  await activate(bench, SOURCE, { trigger: EVERY_SECOND });
+  const worker = new Worker({ store: bench.project.store, runtime: await bench.project.runtime(), transport: await bench.project.tools(), config: bench.project.config, onEvent: (event) => events.push(event) });
+  try {
+    vi.spyOn(Store.prototype, "prune").mockRejectedValue(new Error("the connection was lost"));
+    await worker.start();
+    expect(events).toContainEqual({ type: "error", message: "retention could not run: the connection was lost" });
+    await until(async () => (await bench.project.store.listRuns({})).length > 0, "a run of the schedule");
+  } finally {
+    await worker.stop();
+    await bench.project.close();
+  }
+});
+
 it("a tenant whose worker failed to start is started again", async () => {
   const r = await rig("sqlite");
   const tenant = `acme-${unique()}`;

@@ -538,6 +538,25 @@ export class Store {
     return (await this.db.query(`SELECT 1 AS yes FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3`, [this.tenant, workflow, key])).length > 0;
   }
 
+  /**
+   * The first list a poll that skips what is already there gets to see: all of it is marked, in one step with the
+   * trigger itself. False when another worker was first, whose list may be the shorter one.
+   */
+  async firstLook(workflow: string, trigger: string, items: string[]): Promise<boolean> {
+    return this.db.tx(async (sql) => {
+      const now = Date.now();
+      const first = await sql.exec(`UPDATE br_trigger_seen SET seen_at = $4 WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3 AND seen_at = 0`, [this.tenant, workflow, `armed:${trigger}`, now]);
+      if (!first) return false;
+      for (const item of new Set(items)) {
+        await sql.exec(
+          `INSERT INTO br_trigger_seen (tenant_id, workflow, item_key, seen_at) VALUES ($1, $2, $3, $4) ON CONFLICT (tenant_id, workflow, item_key) DO UPDATE SET seen_at = excluded.seen_at`,
+          [this.tenant, workflow, item, now],
+        );
+      }
+      return true;
+    });
+  }
+
   /** Seeing an item again refreshes it: what is still listed is never forgotten. */
   async markSeen(workflow: string, key: string): Promise<void> {
     await this.db.exec(

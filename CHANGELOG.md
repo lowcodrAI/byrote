@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `"skipExisting": true` in a poll trigger: what is already listed when the trigger is set starts no run, only what comes after it. Without it, every listed item starts one, as before.
 - A cron time that passes while no worker is running is run once at the next start, for the last time that passed. It used to be skipped, and nothing said so. A schedule that is new, changed or resumed owes nothing, and the first start after the upgrade catches nothing up. `"catchUp": false` in the trigger lets missed times go.
 - Fixed: two workers more than a second apart could each start a run for the same cron time.
 - Fixed: a database error at the moment `byrote server` started a tenant's worker left that tenant without triggers, resumed runs and retention until the server or its config changed. It is tried again now. One workflow whose trigger cannot be armed no longer holds up the tenant's others.

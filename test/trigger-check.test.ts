@@ -12,6 +12,7 @@ const UNARMABLE: Json[] = [
   { ...POLL, everySeconds: 3_000_000 },
   { ...POLL, everySeconds: 0.5 },
   { type: "cron", schedule: "0 7 * * *", catchUp: "no" },
+  { ...POLL, everySeconds: 60, skipExisting: "yes" },
   { type: "cron", schedule: "not a schedule" },
   { type: "cron", schedule: "0 7 * * *", timezone: "Mars/Olympus" },
   { type: "nonsense" },

@@ -514,9 +514,9 @@ export class Store {
   }
 
   /**
-   * After a poll that went through its whole list: forgets the items that have been off the list for this long. Only
-   * days on which such a poll ended count. A longer gap since the last one is taken out of every item's age, because
-   * nobody was looking: an item forgotten while it is still listed would run a second time, writes included.
+   * After a poll that went through its whole list: forgets the items that have been off the list for this long. The
+   * time since the last such poll counts for a day at most. The rest is taken out of every item's age, because nobody
+   * was looking: an item forgotten while it is still listed would run a second time, writes included.
    */
   async forgetUnlisted(workflow: string, began: number, olderThanMs: number): Promise<void> {
     const items = `tenant_id = $1 AND workflow = $2 AND item_key LIKE 'poll:%'`;
@@ -530,7 +530,9 @@ export class Store {
       if (!first) return;
       // Written by a version that did not keep the time of a poll: the last item it saw stands in for it.
       const [seen] = polled ? [polled] : await sql.query(`SELECT MAX(seen_at) AS seen_at FROM br_trigger_seen WHERE ${items} AND seen_at < $3`, [this.tenant, workflow, began]);
-      const gap = seen?.seen_at == null ? 0 : began - Number(seen.seen_at) - DAY_MS;
+      // Never more than half of the time an item has, or the first answer after a long gap would use it all up.
+      const counted = Math.min(DAY_MS, Math.floor(olderThanMs / 2));
+      const gap = seen?.seen_at == null ? 0 : began - Number(seen.seen_at) - counted;
       if (gap > 0) await sql.exec(`UPDATE br_trigger_seen SET seen_at = seen_at + $4 WHERE ${items} AND seen_at < $3`, [this.tenant, workflow, began, gap]);
       await sql.exec(`DELETE FROM br_trigger_seen WHERE ${items} AND seen_at < $3`, [this.tenant, workflow, began - olderThanMs]);
     });

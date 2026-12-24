@@ -153,7 +153,7 @@ export class Worker {
         // Reached only when the whole list was gone through. Not after each poll: that would be a write a second.
         if (began < due) return;
         // A day at least: with none, one answer that leaves items out would be enough to run them again.
-        await this.deps.store.forgetUnlisted(version.workflow, began, Math.max(this.deps.config.retentionDays, 1) * DAY_MS);
+        await this.deps.store.forgetUnlisted(version.workflow, began, Math.round(Math.max(this.deps.config.retentionDays, 1) * DAY_MS));
         due = began + HOUR_MS;
       };
       void poll().catch((error: Error) => this.emit({ type: "error", workflow: version.workflow, message: error.message }));

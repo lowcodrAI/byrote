@@ -568,6 +568,18 @@ export class Store {
     );
   }
 
+  /** Compare and set: of two changes at once, the second starts again from what the first stored, so neither is lost. */
+  async changeSettings<T = Json>(change: (stored: T | null) => T | Promise<T>): Promise<void> {
+    for (;;) {
+      const [row] = await this.db.query(`SELECT config FROM br_tenants WHERE tenant_id = $1`, [this.tenant]);
+      const args = [this.tenant, enc(await change(row ? dec<T>(row.config) : null)), Date.now()];
+      const changed = row
+        ? await this.db.exec(`UPDATE br_tenants SET config = $2, updated_at = $3 WHERE tenant_id = $1 AND config = $4`, [...args, row.config!])
+        : await this.db.exec(`INSERT INTO br_tenants (tenant_id, config, created_at, updated_at) VALUES ($1, $2, $3, $3) ON CONFLICT (tenant_id) DO NOTHING`, args);
+      if (changed) return;
+    }
+  }
+
   async openRecording(draft: Trace): Promise<void> {
     await this.db.exec(`INSERT INTO br_recordings (tenant_id, id, name, status, body, created_at) VALUES ($1, $2, $3, 'open', $4, $5)`, [
       this.tenant, draft.id, draft.name, enc(draft), draft.startedAt,

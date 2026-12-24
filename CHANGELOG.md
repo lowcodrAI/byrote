@@ -6,6 +6,7 @@
 - An answer from a server over stdio may weigh 32 MB, as one from a tenant's URL may. At 10 MB the connection was closed.
 - A tool that answers with a question instead of a result (`input_required`, new in that revision) is not answered: a read fails, and a write waits for a person, who is told why. Library: `ToolAsks`.
 - Fixed: a write that was made could be reported as one that was not, when its answer did not match the tool's own output schema, or weighed more than 32 MB from a tenant's URL. A script that handled the failure, or an agent that took over after the first of the two, could then make it again. It affects 0.3.1 and earlier. An answer that does not match now counts as made, with what the tool gave. One that is too large waits for a person. So does one that the server itself refused to pass on after the tool ran, when byrote recognises its words: those of the TypeScript SDK since 1.12, and of the Python SDK's low-level server. Python's FastMCP says the same for this as for any tool that failed, and is still believed. A read is still refused when its answer does not match.
+- Fixed: `PUT /config` without `triggers` removed every trigger set through `/workflows/{name}/trigger`, and said nothing, so a platform that sends its config at each start lost its schedules. They now stay unless the config names `triggers`; `{}` clears them, which leaving the field out used to do. Two changes to one tenant's settings at the same moment could also lose one of them. It affects 0.3.1 and earlier.
 
 ## 0.3.1, 2026-12-21
 

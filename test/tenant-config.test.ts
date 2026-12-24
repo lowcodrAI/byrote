@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { startPlatformServer } from "../src/platform/start.js";
 import type { Json } from "../src/types.js";
-import { KEY, rig, unique } from "./platform-rig.js";
+import { DATABASES } from "./helpers.js";
+import { KEY, onboard, rig, unique } from "./platform-rig.js";
 
 // Every value in a tenant's config is the tenant's. One of the wrong type that is only met when the tenant is
 // opened fails where every tenant is opened: at start.
@@ -51,6 +52,37 @@ describe("PUT /config", () => {
   });
 });
 
+describe.each(DATABASES)("schedules and the config on %s", (database) => {
+  const nightly = { type: "cron", schedule: "0 3 * * *", timezone: "Europe/Paris" };
+
+  // A platform that sends its config at every start lost the schedules set through the trigger route, and heard nothing.
+  it("a config sent without triggers keeps the ones already set, and an empty list clears them", async () => {
+    const r = await rig(database);
+    const tenant = `acme-${unique()}`;
+    await onboard(r, tenant);
+    const config = `/v1/tenants/${tenant}/config`, trigger = `/v1/tenants/${tenant}/workflows/contacts-to-sheet/trigger`;
+    expect((await r.api("PUT", trigger, nightly)).status).toBe(200);
+    const answer = await r.api("PUT", config, { retention_days: 30 });
+    expect(answer.body).toEqual({ retention_days: 30, triggers: { "contacts-to-sheet": nightly } });
+    expect((await r.api("GET", trigger)).body).toEqual({ trigger: nightly, source: "platform" });
+    expect((await r.api("PUT", config, { retention_days: 30, triggers: {} })).body).toEqual({ retention_days: 30, triggers: {} });
+    expect((await r.api("GET", trigger)).body).toEqual({ trigger: { type: "manual" }, source: "version" });
+  });
+
+  it("changes made at the same moment all count", async () => {
+    const r = await rig(database);
+    const tenant = `acme-${unique()}`;
+    const names = ["one", "two", "three"];
+    for (const name of names) await onboard(r, tenant, name);
+    const answers = await Promise.all([
+      ...names.map((name) => r.api("PUT", `/v1/tenants/${tenant}/workflows/${name}/trigger`, nightly)),
+      r.api("PUT", `/v1/tenants/${tenant}/config`, { retention_days: 30 }),
+    ]);
+    expect(answers.map((answer) => answer.status), JSON.stringify(answers.map((answer) => answer.body))).toEqual([200, 200, 200, 200]);
+    expect((await r.api("GET", `/v1/tenants/${tenant}/config`)).body).toEqual({ retention_days: 30, triggers: Object.fromEntries(names.map((name) => [name, nightly])) });
+  });
+});
+
 it("starts for every other tenant when one tenant's stored config is wrong, and lets that tenant repair it", async () => {
   const root = mkdtempSync(join(tmpdir(), "byrote-boot-"));
   const env = { BYROTE_API_KEY: KEY };
@@ -72,6 +104,10 @@ it("starts for every other tenant when one tenant's stored config is wrong, and 
     expect(await api("GET", "/v1/tenants/mallory/runs")).toMatchObject({ status: 422, body: { code: "CONFIG" } });
     expect((await api("PUT", "/v1/tenants/mallory/config", { idempotent: ["crm.*"] })).status).toBe(200);
     expect((await api("GET", "/v1/tenants/mallory/runs")).status).toBe(200);
+    // The part that is wrong may be a trigger: it is not carried over, or no config could ever repair this tenant.
+    const store = (await second.platform.tenant("mallory")).store;
+    await store.putSettings({ triggers: { broken: { type: "cron" }, fine: { type: "manual" } } });
+    expect(await api("PUT", "/v1/tenants/mallory/config", { retention_days: 7 })).toEqual({ status: 200, body: { retention_days: 7, triggers: { fine: { type: "manual" } } } });
   } finally {
     await second.close();
   }

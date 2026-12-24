@@ -40,6 +40,8 @@ The timeline has every step with its duration, tokens and cost. The receipt comp
 
 Finished runs, and recordings no version uses, are deleted after `retentionDays`. `byrote serve` does it daily, `byrote prune --days 7` does it now. Versions and approvals are kept.
 
+A [poll](./workflows#triggers) remembers the ids it has seen for as long as they are listed, and for `retentionDays` after that. The time between two polls counts for a day at most, so a worker that was away for a month, or a tool that failed for one, does not make the same items run again. A workflow that no longer polls keeps the ids it had. Only a hash of each is stored.
+
 ## Tenants
 
 Set `BYROTE_TENANT`, or `tenant` in the config. Each `byrote serve` process works for one tenant, and every query filters on it. To serve every tenant of a platform from one process, use [`byrote server`](/server).

@@ -13,6 +13,7 @@ import { checkSignature } from "./webhook.js";
 
 const SWEEP_MS = 1_000;
 const RELOAD_MS = 5_000;
+const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const MAX_BODY = 1024 * 1024;
 
@@ -145,7 +146,16 @@ export class Worker {
       // A timer given NaN, or more than it can hold, is set to 1 ms: the poll would run a thousand times a second.
       const ms = trigger.everySeconds * 1000;
       if (!(ms >= 1 && ms <= MAX_POLL_SECONDS * 1000)) return unarmed(`everySeconds must be a number of seconds up to ${MAX_POLL_SECONDS}, not ${JSON.stringify(trigger.everySeconds) ?? "missing"}`);
-      const poll = () => this.poll(version, trigger);
+      let due = 0;
+      const poll = async () => {
+        const began = Date.now();
+        await this.poll(version, trigger);
+        // Reached only when the whole list was gone through. Not after each poll: that would be a write a second.
+        if (began < due) return;
+        // A day at least: with none, one answer that leaves items out would be enough to run them again.
+        await this.deps.store.forgetUnlisted(version.workflow, began, Math.round(Math.max(this.deps.config.retentionDays, 1) * DAY_MS));
+        due = began + HOUR_MS;
+      };
       void poll().catch((error: Error) => this.emit({ type: "error", workflow: version.workflow, message: error.message }));
       const loop = this.every(ms, poll);
       return () => loop.stop();

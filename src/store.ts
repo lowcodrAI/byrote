@@ -17,6 +17,7 @@ export interface DraftRow {
 
 const draftRow = (body: Partial<DraftRow>): DraftRow => ({ kind: "code-first", draft: body.draft!, outcome: body.outcome ?? null, journal: body.journal ?? [], lease: body.lease ?? null });
 
+const DAY_MS = 86_400_000;
 const enc = (value: unknown): string => JSON.stringify(value ?? null);
 const dec = <T>(value: SqlValue | undefined): T => (value == null ? null : JSON.parse(String(value))) as T;
 
@@ -503,7 +504,7 @@ export class Store {
     return (await this.db.query(`SELECT 1 AS yes FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3`, [this.tenant, workflow, key])).length > 0;
   }
 
-  /** Seeing an item again refreshes it, so retention never re-arms one that is still listed. */
+  /** Seeing an item again refreshes it: what is still listed is never forgotten. */
   async markSeen(workflow: string, key: string): Promise<void> {
     await this.db.exec(
       `INSERT INTO br_trigger_seen (tenant_id, workflow, item_key, seen_at) VALUES ($1, $2, $3, $4)
@@ -513,8 +514,34 @@ export class Store {
   }
 
   /**
+   * After a poll that went through its whole list: forgets the items that have been off the list for this long. The
+   * time since the last such poll counts for a day at most. The rest is taken out of every item's age, because nobody
+   * was looking: an item forgotten while it is still listed would run a second time, writes included.
+   */
+  async forgetUnlisted(workflow: string, began: number, olderThanMs: number): Promise<void> {
+    const items = `tenant_id = $1 AND workflow = $2 AND item_key LIKE 'poll:%'`;
+    const last = `tenant_id = $1 AND workflow = $2 AND item_key = 'polled'`;
+    await this.db.tx(async (sql) => {
+      const [polled] = await sql.query(`SELECT seen_at FROM br_trigger_seen WHERE ${last}`, [this.tenant, workflow]);
+      // One worker at a time takes the gap out. The other finds that it is not the one to do it.
+      const first = polled
+        ? await sql.exec(`UPDATE br_trigger_seen SET seen_at = $3 WHERE ${last} AND seen_at = $4`, [this.tenant, workflow, began, polled.seen_at!])
+        : await sql.exec(`INSERT INTO br_trigger_seen (tenant_id, workflow, item_key, seen_at) VALUES ($1, $2, 'polled', $3) ON CONFLICT DO NOTHING`, [this.tenant, workflow, began]);
+      if (!first) return;
+      // Written by a version that did not keep the time of a poll: the last item it saw stands in for it.
+      const [seen] = polled ? [polled] : await sql.query(`SELECT MAX(seen_at) AS seen_at FROM br_trigger_seen WHERE ${items} AND seen_at < $3`, [this.tenant, workflow, began]);
+      // Never more than half of the time an item has, or the first answer after a long gap would use it all up.
+      const counted = Math.min(DAY_MS, Math.floor(olderThanMs / 2));
+      const gap = seen?.seen_at == null ? 0 : began - Number(seen.seen_at) - counted;
+      if (gap > 0) await sql.exec(`UPDATE br_trigger_seen SET seen_at = seen_at + $4 WHERE ${items} AND seen_at < $3`, [this.tenant, workflow, began, gap]);
+      await sql.exec(`DELETE FROM br_trigger_seen WHERE ${items} AND seen_at < $3`, [this.tenant, workflow, began - olderThanMs]);
+    });
+  }
+
+  /**
    * Deletes finished runs, their journal and decided run approvals, and traces no version
-   * refers to. Versions, verifications and version approvals are the audit trail: kept.
+   * refers to. Versions, verifications and version approvals are the audit trail: kept. So is what a poll has seen:
+   * see `forgetUnlisted`.
    */
   async prune(olderThanDays: number): Promise<{ runs: number; steps: number; traces: number }> {
     const cutoff = Date.now() - olderThanDays * 86_400_000;
@@ -530,7 +557,6 @@ export class Store {
            AND id NOT IN (SELECT trace_id FROM br_versions WHERE tenant_id = $1 AND trace_id IS NOT NULL)
            AND id NOT IN (SELECT trace_id FROM br_workflow_traces WHERE tenant_id = $1)
            AND NOT EXISTS (SELECT 1 FROM br_versions v WHERE v.tenant_id = $1 AND v.trace_ids LIKE '%"' || br_traces.id || '"%')`, args);
-      await sql.exec(`DELETE FROM br_trigger_seen WHERE tenant_id = $1 AND seen_at < $2`, args);
       return { runs, steps, traces };
     });
   }

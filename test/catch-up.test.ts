@@ -81,7 +81,27 @@ describe.each(DATABASES)("a cron time that passed while no worker was running, o
     trigger = { type: "cron", schedule: "* * * * * *" };
     await up();
     await until(async () => (await runs()).some((made) => made.now > 3_000), "a slot of its own");
-    expect(await armed()).toBeGreaterThanOrEqual(Math.max(...(await runs()).map((made) => made.now)));
+    // The runs first: a slot may fall between the two.
+    const last = Math.max(...(await runs()).map((made) => made.now));
+    expect(await armed()).toBeGreaterThanOrEqual(last);
+  });
+
+  // The slot falls inside one step of arming the schedule: reading what is owed, storing the schedule, or bringing it up to date.
+  it.each([["watchedUntil", 1, true], ["watch", 1, true], ["watch", 2, true], ["watch", 1, false]] as const)("is not owed when it falls while a new schedule is being armed: %s, call %i, catchUp %s", async (step, nth, catchUp) => {
+    await served();
+    const { store, config } = bench.project;
+    const inner = store[step].bind(store) as (...args: unknown[]) => Promise<never>;
+    let calls = 0;
+    store[step] = (async (...args: unknown[]) => {
+      if (++calls === nth) await new Promise((resolve) => setTimeout(resolve, 1_050 - (Date.now() % 1_000)));
+      return inner(...args);
+    }) as never;
+    trigger = { type: "cron", schedule: "* * * * * *", catchUp };
+    await up();
+    const made = await until(async () => (await runs())[0], "the run of that slot");
+    const [row] = await store.db.query(`SELECT seen_at FROM br_trigger_seen WHERE tenant_id = $1 AND item_key LIKE 'armed:%'`, [config.tenant]);
+    // Behind the slot of a run, the schedule would owe that slot again once retention has deleted the run.
+    expect(Number(row!.seen_at)).toBeGreaterThanOrEqual(made.now);
   });
 
   it("is let go when the trigger says so, or when the schedule was changed or paused in between", async () => {

@@ -267,14 +267,23 @@ export class Store {
   // ── runs ──────────────────────────────────────────────────────────────────
 
   /** Pins the run to a version for life. A repeated dedupe key returns the original run. */
-  async createRun(input: { workflow: string; version: number; trigger: string; input: Json; dedupeKey?: string; now?: number; actor?: string | null }): Promise<{ run: Run; created: boolean }> {
+  /** `slot`: the schedule this run is for, and which of its times. Both are stored or neither, so a time that has its run is never owed. */
+  async createRun(input: {
+    workflow: string; version: number; trigger: string; input: Json; dedupeKey?: string; now?: number; actor?: string | null; slot?: { schedule: string; at: number };
+  }): Promise<{ run: Run; created: boolean }> {
     const id = newId("run");
     const createdAt = Date.now();
-    const inserted = await this.db.exec(
+    const insert = (sql: Sql) => sql.exec(
       `INSERT INTO br_runs (tenant_id, id, workflow, version, status, trigger_kind, dedupe_key, input, script_now, created_at, actor)
        VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING`,
       [this.tenant, id, input.workflow, input.version, input.trigger, input.dedupeKey ?? null, enc(input.input), input.now ?? createdAt, createdAt, input.actor ?? null],
     );
+    const { slot } = input;
+    const inserted = !slot ? await insert(this.db) : await this.db.tx(async (sql) => {
+      // Only for the trigger the workflow still has: a worker that has not heard of a change brings nothing back.
+      await sql.exec(`UPDATE br_trigger_seen SET seen_at = $4 WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3 AND seen_at < $4`, [this.tenant, input.workflow, `armed:${slot.schedule}`, slot.at]);
+      return insert(sql);
+    });
     if (inserted === 1) return { run: (await this.getRun(id))!, created: true };
     const [row] = await this.db.query(`SELECT * FROM br_runs WHERE tenant_id = $1 AND workflow = $2 AND dedupe_key = $3`, [
       this.tenant, input.workflow, input.dedupeKey ?? null,
@@ -532,11 +541,6 @@ export class Store {
         [this.tenant, workflow, key, until],
       );
     });
-  }
-
-  /** Moves the moment forward, for the trigger the workflow still has: a worker that has not heard of a change brings nothing back. */
-  async watched(workflow: string, trigger: string, until: number): Promise<void> {
-    await this.db.exec(`UPDATE br_trigger_seen SET seen_at = $4 WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3 AND seen_at < $4`, [this.tenant, workflow, `armed:${trigger}`, until]);
   }
 
   /**

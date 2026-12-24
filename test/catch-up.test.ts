@@ -61,6 +61,27 @@ describe.each(DATABASES)("a cron time that passed while no worker was running, o
     expect((await runs()).map(({ version, now }) => ({ version, now }))).toEqual([{ version: next.version, now: NEW_YEAR }]);
   });
 
+  it("is never owed once its run exists: both are stored, or neither", async () => {
+    await served();
+    const { store } = bench.project;
+    const armed = async () => Number((await store.db.query(`SELECT seen_at FROM br_trigger_seen WHERE tenant_id = $1 AND item_key LIKE 'armed:%'`, [bench.project.config.tenant]))[0]!.seen_at);
+    const [{ item_key: key }] = (await store.db.query(`SELECT item_key FROM br_trigger_seen WHERE tenant_id = $1`, [bench.project.config.tenant])) as [{ item_key: string }];
+    await since(1_000);
+    const run = { workflow: bench.trace.name, version: 1, trigger: "cron", input: {}, dedupeKey: "cron:2000", now: 2_000, slot: { schedule: key.slice("armed:".length), at: 2_000 } };
+    await expect(store.createRun({ ...run, trigger: null as never })).rejects.toThrow();
+    expect(await armed()).toBe(1_000);
+    await store.createRun(run);
+    expect(await armed()).toBe(2_000);
+    // A worker that still fires a schedule the workflow no longer has: its run is made, and brings nothing back.
+    await store.createRun({ ...run, dedupeKey: "cron:3000", slot: { schedule: "another", at: 3_000 } });
+    expect(await armed()).toBe(2_000);
+
+    trigger = { type: "cron", schedule: "* * * * * *" };
+    await up();
+    await until(async () => (await runs()).some((made) => made.now > 3_000), "a slot of its own");
+    expect(await armed()).toBeGreaterThanOrEqual(Math.max(...(await runs()).map((made) => made.now)));
+  });
+
   it("is let go when the trigger says so, or when the schedule was changed or paused in between", async () => {
     await served({ ...YEARLY, catchUp: false } as Trigger);
     await since(NEW_YEAR - 86_400_000);

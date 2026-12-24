@@ -118,13 +118,19 @@ export class Worker {
     const active = (await this.deps.store.listWorkflows()).filter((workflow) => workflow.activeVersion !== null);
     for (const { name, activeVersion } of active) {
       if (this.stopping) return;
-      const override = (await this.deps.triggerFor?.(name)) ?? null;
-      const key = `v${activeVersion}:${JSON.stringify(override)}`;
-      if (this.schedules.get(name)?.key === key) continue;
-      this.schedules.get(name)?.stop();
-      const version = await this.deps.store.getVersion(name, activeVersion!);
-      if (this.stopping) return;
-      this.schedules.set(name, { key, stop: await this.arm(override ? { ...version, envelope: { ...version.envelope, trigger: override } } : version) });
+      try {
+        const override = (await this.deps.triggerFor?.(name)) ?? null;
+        const key = `v${activeVersion}:${JSON.stringify(override)}`;
+        if (this.schedules.get(name)?.key === key) continue;
+        const version = await this.deps.store.getVersion(name, activeVersion!);
+        if (this.stopping) return;
+        this.schedules.get(name)?.stop();
+        this.schedules.delete(name);
+        this.schedules.set(name, { key, stop: await this.arm(override ? { ...version, envelope: { ...version.envelope, trigger: override } } : version) });
+      } catch (error) {
+        // The others are armed all the same, and the next reload tries this one again.
+        this.emit({ type: "error", workflow: name, message: `the trigger could not be armed, and will be tried again: ${(error as Error).message}` });
+      }
     }
   }
 
@@ -139,9 +145,9 @@ export class Worker {
     if (trigger.type === "cron") {
       let job: Cron;
       try {
-        job = new Cron(trigger.schedule, { timezone: trigger.timezone ?? "UTC", catch: true }, async (self: Cron) => {
+        job = new Cron(trigger.schedule, { timezone: trigger.timezone ?? "UTC", catch: true }, (self: Cron) => {
           const slot = lastSlot(self, Date.now());
-          if (slot !== null && (await this.fire(version.workflow, {}, "cron", `cron:${slot}`, slot))) await this.deps.store.watched(version.workflow, identity(trigger), slot);
+          if (slot !== null) void this.fireSlot(version.workflow, trigger, slot);
         });
       } catch (error) {
         return unarmed((error as Error).message);
@@ -186,13 +192,17 @@ export class Worker {
     const slot = lastSlot(job, now);
     const missed = trigger.catchUp !== false && since !== null && slot !== null && slot > since;
     // Not started, so still owed: the next start tries again.
-    if (missed && !(await this.fire(workflow, {}, "cron", `cron:${slot}`, slot))) return;
+    if (missed && !(await this.fireSlot(workflow, trigger, slot))) return;
     await this.deps.store.watch(workflow, identity(trigger), now);
   }
 
-  private async fire(workflow: string, input: Json, trigger: string, dedupeKey: string, now?: number): Promise<string | null> {
+  private fireSlot(workflow: string, trigger: Trigger, at: number): Promise<string | null> {
+    return this.fire(workflow, {}, "cron", `cron:${at}`, { now: at, slot: { schedule: identity(trigger), at } });
+  }
+
+  private async fire(workflow: string, input: Json, trigger: string, dedupeKey: string, timed: { now: number; slot: { schedule: string; at: number } } | null = null): Promise<string | null> {
     try {
-      const run = await this.deps.runtime.start(workflow, input, { trigger, dedupeKey, ...(now ? { now } : {}) });
+      const run = await this.deps.runtime.start(workflow, input, { trigger, dedupeKey, ...timed });
       this.emit({ type: "triggered", workflow, runId: run.id, message: trigger });
       return run.id;
     } catch (error) {

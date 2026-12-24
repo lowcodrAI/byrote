@@ -13,6 +13,7 @@ import { checkSignature } from "./webhook.js";
 
 const SWEEP_MS = 1_000;
 const RELOAD_MS = 5_000;
+const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const MAX_BODY = 1024 * 1024;
 
@@ -65,7 +66,8 @@ export class Worker {
       const removed = await this.deps.runtime.prune(this.deps.config.retentionDays);
       if (removed.runs || removed.traces) this.emit({ type: "pruned", message: `${removed.runs} runs, ${removed.steps} steps, ${removed.traces} traces` });
     };
-    await prune();
+    // The triggers are armed by now. Old runs that stay a day longer are no reason to give them up.
+    await prune().catch((error: Error) => this.emit({ type: "error", message: `retention could not run: ${error.message}` }));
     if (this.stopping) return null;
     this.every(DAY_MS, prune);
     if (port === undefined) return null;
@@ -170,14 +172,15 @@ export class Worker {
       // A timer given NaN, or more than it can hold, is set to 1 ms: the poll would run a thousand times a second.
       const ms = trigger.everySeconds * 1000;
       if (!(ms >= 1 && ms <= MAX_POLL_SECONDS * 1000)) return unarmed(`everySeconds must be a number of seconds up to ${MAX_POLL_SECONDS}, not ${JSON.stringify(trigger.everySeconds) ?? "missing"}`);
-      let forgetAt = 0;
+      let due = 0;
       const poll = async () => {
-        if (Date.now() >= forgetAt) {
-          // A day at least: the items of one poll are not all marked in the same millisecond.
-          await this.deps.store.forgetSeen(version.workflow, Math.max(this.deps.config.retentionDays, 1) * DAY_MS);
-          forgetAt = Date.now() + DAY_MS;
-        }
+        const began = Date.now();
         await this.poll(version, trigger);
+        // Reached only when the whole list was gone through. Not after each poll: that would be a write a second.
+        if (began < due) return;
+        // A day at least: with none, one answer that leaves items out would be enough to run them again.
+        await this.deps.store.forgetUnlisted(version.workflow, began, Math.max(this.deps.config.retentionDays, 1) * DAY_MS);
+        due = began + HOUR_MS;
       };
       void poll().catch((error: Error) => this.emit({ type: "error", workflow: version.workflow, message: error.message }));
       const loop = this.every(ms, poll);

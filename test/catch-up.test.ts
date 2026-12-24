@@ -11,16 +11,17 @@ describe.each(DATABASES)("a cron time that passed while no worker was running, o
   let bench: Bench;
   let trigger: Trigger;
   const workers: Worker[] = [];
-  const events: WorkerEvent[] = [];
+  let events: WorkerEvent[] = [];
   afterEach(async () => {
     await down();
-    events.length = 0;
     await bench.project.close();
   });
 
   const up = async () => {
     const { store, config } = bench.project;
-    const worker = new Worker({ store, config, runtime: await bench.project.runtime(), transport: await bench.project.tools(), triggerFor: async () => trigger, onEvent: (event) => events.push(event) });
+    // A run that starts as the worker stops is reported after stop(): to this test, not to the next one.
+    const heard = events;
+    const worker = new Worker({ store, config, runtime: await bench.project.runtime(), transport: await bench.project.tools(), triggerFor: async () => trigger, onEvent: (event) => heard.push(event) });
     workers.push(worker);
     await worker.start();
   };
@@ -30,6 +31,7 @@ describe.each(DATABASES)("a cron time that passed while no worker was running, o
   const runs = () => bench.project.store.listRuns({});
   const served = async (first: Trigger = YEARLY) => {
     bench = await open({ database });
+    events = [];
     trigger = first;
     await activate(bench);
     await up();

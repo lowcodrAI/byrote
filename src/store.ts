@@ -17,6 +17,7 @@ export interface DraftRow {
 
 const draftRow = (body: Partial<DraftRow>): DraftRow => ({ kind: "code-first", draft: body.draft!, outcome: body.outcome ?? null, journal: body.journal ?? [], lease: body.lease ?? null });
 
+const DAY_MS = 86_400_000;
 const enc = (value: unknown): string => JSON.stringify(value ?? null);
 const dec = <T>(value: SqlValue | undefined): T => (value == null ? null : JSON.parse(String(value))) as T;
 
@@ -547,22 +548,32 @@ export class Store {
   }
 
   /**
-   * Forgets the items that had been off the list for this long when the workflow last polled. Counted from that poll
-   * and not from today: nobody was looking while the worker was down, or between two polls a week apart, and an item
-   * forgotten while it is still listed would run a second time.
+   * After a poll that went through its whole list: forgets the items that have been off the list for this long. Only
+   * days on which such a poll ended count. A longer gap since the last one is taken out of every item's age, because
+   * nobody was looking: an item forgotten while it is still listed would run a second time, writes included.
    */
-  async forgetSeen(workflow: string, olderThanMs: number): Promise<void> {
-    await this.db.exec(
-      `DELETE FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key LIKE 'poll:%' AND seen_at <
-         (SELECT MAX(seen_at) FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key LIKE 'poll:%' AND seen_at <= $4) - $3`,
-      [this.tenant, workflow, olderThanMs, Date.now()],
-    );
+  async forgetUnlisted(workflow: string, began: number, olderThanMs: number): Promise<void> {
+    const items = `tenant_id = $1 AND workflow = $2 AND item_key LIKE 'poll:%'`;
+    const last = `tenant_id = $1 AND workflow = $2 AND item_key = 'polled'`;
+    await this.db.tx(async (sql) => {
+      const [polled] = await sql.query(`SELECT seen_at FROM br_trigger_seen WHERE ${last}`, [this.tenant, workflow]);
+      // One worker at a time takes the gap out. The other finds that it is not the one to do it.
+      const first = polled
+        ? await sql.exec(`UPDATE br_trigger_seen SET seen_at = $3 WHERE ${last} AND seen_at = $4`, [this.tenant, workflow, began, polled.seen_at!])
+        : await sql.exec(`INSERT INTO br_trigger_seen (tenant_id, workflow, item_key, seen_at) VALUES ($1, $2, 'polled', $3) ON CONFLICT DO NOTHING`, [this.tenant, workflow, began]);
+      if (!first) return;
+      // Written by a version that did not keep the time of a poll: the last item it saw stands in for it.
+      const [seen] = polled ? [polled] : await sql.query(`SELECT MAX(seen_at) AS seen_at FROM br_trigger_seen WHERE ${items} AND seen_at < $3`, [this.tenant, workflow, began]);
+      const gap = seen?.seen_at == null ? 0 : began - Number(seen.seen_at) - DAY_MS;
+      if (gap > 0) await sql.exec(`UPDATE br_trigger_seen SET seen_at = seen_at + $4 WHERE ${items} AND seen_at < $3`, [this.tenant, workflow, began, gap]);
+      await sql.exec(`DELETE FROM br_trigger_seen WHERE ${items} AND seen_at < $3`, [this.tenant, workflow, began - olderThanMs]);
+    });
   }
 
   /**
    * Deletes finished runs, their journal and decided run approvals, and traces no version
    * refers to. Versions, verifications and version approvals are the audit trail: kept. So is what a poll has seen:
-   * see `forgetSeen`.
+   * see `forgetUnlisted`.
    */
   async prune(olderThanDays: number): Promise<{ runs: number; steps: number; traces: number }> {
     const cutoff = Date.now() - olderThanDays * 86_400_000;

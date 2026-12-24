@@ -508,19 +508,6 @@ export class Store {
 
   // ── triggers & retention ──────────────────────────────────────────────────
 
-  async hasSeen(workflow: string, key: string): Promise<boolean> {
-    return (await this.db.query(`SELECT 1 AS yes FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3`, [this.tenant, workflow, key])).length > 0;
-  }
-
-  /** Seeing an item again refreshes it: what is still listed is never forgotten. */
-  async markSeen(workflow: string, key: string): Promise<void> {
-    await this.db.exec(
-      `INSERT INTO br_trigger_seen (tenant_id, workflow, item_key, seen_at) VALUES ($1, $2, $3, $4)
-       ON CONFLICT (tenant_id, workflow, item_key) DO UPDATE SET seen_at = excluded.seen_at`,
-      [this.tenant, workflow, key, Date.now()],
-    );
-  }
-
   /**
    * Until when this trigger was watched for this workflow, or null when it was not the one it had. Kept beside the
    * seen items: what a trigger has seen of the clock is its last moment, not each one.
@@ -530,7 +517,10 @@ export class Store {
     return row ? Number(row.seen_at) : null;
   }
 
-  /** The trigger a workflow has now. The one before it is forgotten: set again after a pause, it owes nothing for the time between. */
+  /**
+   * The trigger a workflow has now. The one before it is forgotten: set again after a pause, it owes nothing for the
+   * time between. Retention leaves the row alone, for a yearly schedule outlives a month of it.
+   */
   async watch(workflow: string, trigger: string, until: number): Promise<void> {
     const key = `armed:${trigger}`;
     await this.db.tx(async (sql) => {
@@ -541,6 +531,10 @@ export class Store {
         [this.tenant, workflow, key, until],
       );
     });
+  }
+
+  async hasSeen(workflow: string, key: string): Promise<boolean> {
+    return (await this.db.query(`SELECT 1 AS yes FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3`, [this.tenant, workflow, key])).length > 0;
   }
 
   /**
@@ -562,6 +556,15 @@ export class Store {
     });
   }
 
+  /** Seeing an item again refreshes it: what is still listed is never forgotten. */
+  async markSeen(workflow: string, key: string): Promise<void> {
+    await this.db.exec(
+      `INSERT INTO br_trigger_seen (tenant_id, workflow, item_key, seen_at) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (tenant_id, workflow, item_key) DO UPDATE SET seen_at = excluded.seen_at`,
+      [this.tenant, workflow, key, Date.now()],
+    );
+  }
+
   /**
    * Forgets the items that had been off the list for this long when the workflow last polled. Counted from that poll
    * and not from today: nobody was looking while the worker was down, or between two polls a week apart, and an item
@@ -577,8 +580,8 @@ export class Store {
 
   /**
    * Deletes finished runs, their journal and decided run approvals, and traces no version
-   * refers to. Versions, verifications and version approvals are the audit trail: kept. So is what a poll has
-   * seen, see `forgetSeen`, and when a schedule was last watched: a yearly one outlives a month of retention.
+   * refers to. Versions, verifications and version approvals are the audit trail: kept. So is what a poll has seen:
+   * see `forgetSeen`.
    */
   async prune(olderThanDays: number): Promise<{ runs: number; steps: number; traces: number }> {
     const cutoff = Date.now() - olderThanDays * 86_400_000;

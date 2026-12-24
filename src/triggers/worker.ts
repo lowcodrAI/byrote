@@ -13,8 +13,19 @@ import { checkSignature } from "./webhook.js";
 
 const SWEEP_MS = 1_000;
 const RELOAD_MS = 5_000;
+const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const MAX_BODY = 1024 * 1024;
+
+/** What makes two triggers the same one. The version is not part of it: a new one takes over what the last one owed. */
+const identity = (trigger: Trigger): string => {
+  if (trigger.type === "cron") return sha256(canonical({ type: "cron", schedule: trigger.schedule, timezone: trigger.timezone ?? "UTC" }));
+  if (trigger.type === "poll") return sha256(canonical({ type: "poll", tool: trigger.tool, args: trigger.args ?? {}, itemsPath: trigger.itemsPath ?? "", idPath: trigger.idPath }));
+  return sha256(canonical({ type: trigger.type }));
+};
+
+/** When the schedule was last due. Its own time, not the timer's: two workers a second apart then name one slot. */
+const lastSlot = (job: Cron, now: number): number | null => job.previousRuns(1, new Date(now + 1))[0]?.getTime() ?? null;
 
 export interface WorkerEvent {
   type: "triggered" | "skipped" | "error" | "pruned";
@@ -55,7 +66,8 @@ export class Worker {
       const removed = await this.deps.runtime.prune(this.deps.config.retentionDays);
       if (removed.runs || removed.traces) this.emit({ type: "pruned", message: `${removed.runs} runs, ${removed.steps} steps, ${removed.traces} traces` });
     };
-    await prune();
+    // The triggers are armed by now. Old runs that stay a day longer are no reason to give them up.
+    await prune().catch((error: Error) => this.emit({ type: "error", message: `retention could not run: ${error.message}` }));
     if (this.stopping) return null;
     this.every(DAY_MS, prune);
     if (port === undefined) return null;
@@ -111,17 +123,23 @@ export class Worker {
     const active = (await this.deps.store.listWorkflows()).filter((workflow) => workflow.activeVersion !== null);
     for (const { name, activeVersion } of active) {
       if (this.stopping) return;
-      const override = (await this.deps.triggerFor?.(name)) ?? null;
-      const key = `v${activeVersion}:${JSON.stringify(override)}`;
-      if (this.schedules.get(name)?.key === key) continue;
-      this.schedules.get(name)?.stop();
-      const version = await this.deps.store.getVersion(name, activeVersion!);
-      if (this.stopping) return;
-      this.schedules.set(name, { key, stop: this.arm(override ? { ...version, envelope: { ...version.envelope, trigger: override } } : version) });
+      try {
+        const override = (await this.deps.triggerFor?.(name)) ?? null;
+        const key = `v${activeVersion}:${JSON.stringify(override)}`;
+        if (this.schedules.get(name)?.key === key) continue;
+        const version = await this.deps.store.getVersion(name, activeVersion!);
+        if (this.stopping) return;
+        this.schedules.get(name)?.stop();
+        this.schedules.delete(name);
+        this.schedules.set(name, { key, stop: await this.arm(override ? { ...version, envelope: { ...version.envelope, trigger: override } } : version) });
+      } catch (error) {
+        // The others are armed all the same, and the next reload tries this one again.
+        this.emit({ type: "error", workflow: name, message: `the trigger could not be armed, and will be tried again: ${(error as Error).message}` });
+      }
     }
   }
 
-  private arm(version: WorkflowVersion): () => void {
+  private async arm(version: WorkflowVersion): Promise<() => void> {
     const { trigger } = version.envelope;
     // A version keeps its envelope for good, and not every one came in through a door that checks its trigger.
     // One that cannot be armed leaves its workflow unarmed and says so, instead of taking the others with it.
@@ -130,22 +148,40 @@ export class Worker {
       return () => undefined;
     };
     if (trigger.type === "cron") {
+      let job: Cron;
       try {
-        const job = new Cron(trigger.schedule, { timezone: trigger.timezone ?? "UTC", catch: true }, (self: Cron) => {
-          const slot = (self.currentRun() ?? new Date()).getTime();
-          const minute = Math.floor(slot / 1000) * 1000;
-          void this.fire(version.workflow, {}, "cron", `cron:${minute}`, minute);
+        job = new Cron(trigger.schedule, { timezone: trigger.timezone ?? "UTC", catch: true }, (self: Cron) => {
+          const slot = lastSlot(self, Date.now());
+          if (slot !== null) void this.fireSlot(version.workflow, trigger, slot);
         });
-        return () => job.stop();
       } catch (error) {
         return unarmed((error as Error).message);
       }
+      try {
+        // Armed first: a slot that falls in between is fired twice, which the dedupe key makes one run, and never missed.
+        await this.catchUp(version.workflow, trigger, job);
+      } catch (error) {
+        job.stop();
+        throw error;
+      }
+      return () => job.stop();
     }
+    // 0: watched from now on, but its first list has not been read yet.
+    await this.deps.store.watch(version.workflow, identity(trigger), trigger.type === "poll" && trigger.skipExisting ? 0 : Date.now());
     if (trigger.type === "poll") {
       // A timer given NaN, or more than it can hold, is set to 1 ms: the poll would run a thousand times a second.
       const ms = trigger.everySeconds * 1000;
       if (!(ms >= 1 && ms <= MAX_POLL_SECONDS * 1000)) return unarmed(`everySeconds must be a number of seconds up to ${MAX_POLL_SECONDS}, not ${JSON.stringify(trigger.everySeconds) ?? "missing"}`);
-      const poll = () => this.poll(version, trigger);
+      let due = 0;
+      const poll = async () => {
+        const began = Date.now();
+        await this.poll(version, trigger);
+        // Reached only when the whole list was gone through. Not after each poll: that would be a write a second.
+        if (began < due) return;
+        // A day at least: with none, one answer that leaves items out would be enough to run them again.
+        await this.deps.store.forgetUnlisted(version.workflow, began, Math.round(Math.max(this.deps.config.retentionDays, 1) * DAY_MS));
+        due = began + HOUR_MS;
+      };
       void poll().catch((error: Error) => this.emit({ type: "error", workflow: version.workflow, message: error.message }));
       const loop = this.every(ms, poll);
       return () => loop.stop();
@@ -153,9 +189,27 @@ export class Worker {
     return () => undefined;
   }
 
-  private async fire(workflow: string, input: Json, trigger: string, dedupeKey: string, now?: number): Promise<string | null> {
+  /**
+   * The last slot that passed while no worker was running, fired now. One run however many slots passed: a script is
+   * given the time of its slot, and a week of them at once is what nobody asked for.
+   */
+  private async catchUp(workflow: string, trigger: Extract<Trigger, { type: "cron" }>, job: Cron): Promise<void> {
+    const now = Date.now();
+    const since = await this.deps.store.watchedUntil(workflow, identity(trigger));
+    const slot = lastSlot(job, now);
+    const missed = trigger.catchUp !== false && since !== null && slot !== null && slot > since;
+    // Not started, so still owed: the next start tries again.
+    if (missed && !(await this.fireSlot(workflow, trigger, slot))) return;
+    await this.deps.store.watch(workflow, identity(trigger), now);
+  }
+
+  private fireSlot(workflow: string, trigger: Trigger, at: number): Promise<string | null> {
+    return this.fire(workflow, {}, "cron", `cron:${at}`, { now: at, slot: { schedule: identity(trigger), at } });
+  }
+
+  private async fire(workflow: string, input: Json, trigger: string, dedupeKey: string, timed: { now: number; slot: { schedule: string; at: number } } | null = null): Promise<string | null> {
     try {
-      const run = await this.deps.runtime.start(workflow, input, { trigger, dedupeKey, ...(now ? { now } : {}) });
+      const run = await this.deps.runtime.start(workflow, input, { trigger, dedupeKey, ...timed });
       this.emit({ type: "triggered", workflow, runId: run.id, message: trigger });
       return run.id;
     } catch (error) {
@@ -174,9 +228,13 @@ export class Worker {
     if (decision.effect !== "allow") throw new ByroteError("POLICY_DENIED", `poll trigger ${trigger.tool}: ${decision.reason}`);
     const items = getPath(await transport.invoke(decision.permit, tool.name, args), trigger.itemsPath ?? "");
     if (!Array.isArray(items)) throw new ByroteError("OUTPUT_DRIFT", `poll trigger ${trigger.tool} did not return a list at "${trigger.itemsPath ?? ""}"`);
+    const keyOf = (item: Json) => `poll:${sha256(canonical(getPath(item, trigger.idPath) ?? item))}`;
+    if (trigger.skipExisting && (await store.watchedUntil(version.workflow, identity(trigger))) === 0 && (await store.firstLook(version.workflow, identity(trigger), (items as Json[]).map(keyOf)))) {
+      this.emit({ type: "skipped", workflow: version.workflow, message: `${items.length} already listed` });
+      return;
+    }
     for (const item of items as Json[]) {
-      const id = getPath(item, trigger.idPath);
-      const key = `poll:${sha256(canonical(id ?? item))}`;
+      const key = keyOf(item);
       // Mark after firing: a crash in between fires again, and the dedupe key absorbs it.
       const known = await store.hasSeen(version.workflow, key);
       if (known || (await this.fire(version.workflow, { item }, "poll", key))) await store.markSeen(version.workflow, key);

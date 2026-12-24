@@ -14,11 +14,12 @@ const TYPES = ["manual", "cron", "poll", "webhook"];
  */
 export function triggerProblem(trigger: unknown): string | null {
   if (typeof trigger !== "object" || trigger === null || Array.isArray(trigger)) return "needs a type: manual, cron, poll or webhook";
-  const { type, schedule, timezone, tool, idPath, everySeconds } = trigger as Record<string, unknown>;
+  const { type, schedule, timezone, catchUp, tool, idPath, everySeconds, skipExisting } = trigger as Record<string, unknown>;
   if (!TYPES.includes(type as string)) return "needs a type: manual, cron, poll or webhook";
   if (type === "cron") {
     if (typeof schedule !== "string") return "needs a schedule";
     if (timezone !== undefined && typeof timezone !== "string") return "needs a timezone that is a name, such as Europe/Paris";
+    if (catchUp !== undefined && typeof catchUp !== "boolean") return "needs a catchUp that is true or false";
     try {
       // Read the way the worker will read it, time zone included, and scheduled for nothing.
       new Cron(schedule, timezone === undefined ? {} : { timezone }).nextRun();
@@ -31,6 +32,7 @@ export function triggerProblem(trigger: unknown): string | null {
     if (typeof everySeconds !== "number" || !Number.isSafeInteger(everySeconds) || everySeconds < 1 || everySeconds > MAX_POLL_SECONDS) {
       return `needs everySeconds, a whole number of seconds from 1 to ${MAX_POLL_SECONDS}`;
     }
+    if (skipExisting !== undefined && typeof skipExisting !== "boolean") return "needs a skipExisting that is true or false";
   }
   return null;
 }

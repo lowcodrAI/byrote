@@ -89,9 +89,9 @@ export interface Trace {
 
 export type Trigger =
   | { type: "manual" }
-  | { type: "cron"; schedule: string; timezone?: string }
+  | { type: "cron"; schedule: string; timezone?: string; /** `false`: a time that passed while no worker was running is let go. */ catchUp?: boolean }
   | { type: "webhook"; path: string; secretEnv: string }
-  | { type: "poll"; tool: string; args?: Json; everySeconds: number; itemsPath?: string; idPath: string };
+  | { type: "poll"; tool: string; args?: Json; everySeconds: number; itemsPath?: string; idPath: string; /** What is listed when the trigger is set starts no run: only what comes after it does. */ skipExisting?: boolean };
 
 export interface Limits {
   wallMs: number;

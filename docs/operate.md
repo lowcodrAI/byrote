@@ -6,7 +6,7 @@
 BYROTE_DATABASE_URL=postgres://… npx byrote serve --port 8321
 ```
 
-It fires cron, webhook and poll triggers, continues runs whose process died, applies retention, and answers `GET /healthz`. Several workers can share one Postgres: each trigger starts one run. A process starting on a database whose schema is current only reads it, so it never blocks the workers already running. After an upgrade, the first process to start migrates the schema and the others wait for it.
+It fires cron, webhook and poll triggers, continues runs whose process died, applies retention, and answers `GET /healthz`. Several workers can share one Postgres: each trigger starts one run. A cron time that passed while none of them was running is [run once at the next start](./workflows#a-cron-time-that-was-missed). A process starting on a database whose schema is current only reads it, so it never blocks the workers already running. After an upgrade, the first process to start migrates the schema and the others wait for it.
 
 On Postgres byrote runs on DBOS Transact. Without a URL it uses a SQLite file in `.byrote/`, which is fine for one machine.
 
@@ -39,6 +39,8 @@ The timeline has every step with its duration, tokens and cost. The receipt comp
 ## Retention
 
 Finished runs, and recordings no version uses, are deleted after `retentionDays`. `byrote serve` does it daily, `byrote prune --days 7` does it now. Versions and approvals are kept.
+
+A [poll](./workflows#triggers) remembers the ids it has seen for as long as they are listed, and for `retentionDays` after that. The time between two polls counts for a day at most, so a worker that was away for a month, or a tool that failed for one, does not make the same items run again. A workflow that no longer polls keeps the ids it had. Only a hash of each is stored.
 
 ## Tenants
 

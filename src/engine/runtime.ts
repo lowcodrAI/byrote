@@ -61,7 +61,7 @@ export class Runtime {
   // ── starting, waking, recovering ──────────────────────────────────────────
 
   /** Starts a run of the active version. A repeated dedupe key returns the original run. */
-  async start(workflow: string, input: Json, options: { trigger?: string; dedupeKey?: string; now?: number; actor?: string | null } = {}): Promise<Run> {
+  async start(workflow: string, input: Json, options: { trigger?: string; dedupeKey?: string; now?: number; actor?: string | null; slot?: { schedule: string; at: number } } = {}): Promise<Run> {
     const version = await this.deps.store.activeVersion(workflow);
     if (version === null) throw new ByroteError("STATE", `${workflow} has no active version: verify it, then approve it`);
     const bundle = await this.deps.store.getVersion(workflow, version);
@@ -73,6 +73,7 @@ export class Runtime {
       ...(options.dedupeKey ? { dedupeKey: options.dedupeKey } : {}),
       ...(options.now ? { now: options.now } : {}),
       ...(options.actor ? { actor: options.actor } : {}),
+      ...(options.slot ? { slot: options.slot } : {}),
     });
     await this.deps.engine.dispatch(run.id, "start");
     return run;

@@ -76,6 +76,7 @@ export class Platform {
   private readonly tenants = new Map<string, Promise<Byrote>>();
   private readonly workers = new Map<string, Worker>();
   private readonly perTenant = new Map<string, Slots>();
+  private readonly changing = new Map<string, Promise<void>>();
   private readonly total: Slots;
   private timers: NodeJS.Timeout[] = [];
   // Set by close(). Work that was already on its way, a worker starting or a delivery, is waited for, and nothing new starts.
@@ -121,10 +122,39 @@ export class Platform {
     return (await this.store(tenant).getSettings<TenantSettings>()) ?? {};
   }
 
+  /**
+   * Replaces the config. Triggers have a door of their own, so a config that does not mention them leaves them as they
+   * are: a schedule that vanished would be noticed by nobody. One that could not be armed anyway is not carried over.
+   */
   async putSettings(tenant: string, settings: TenantSettings): Promise<void> {
-    await this.check(settings);
-    await this.store(tenant).putSettings(settings as unknown as Json);
-    await this.reopen(tenant);
+    await this.changeSettings(tenant, ({ triggers }) => {
+      checkSettings(settings, this.base.limits);
+      if (settings.triggers !== undefined || !triggers) return settings;
+      return { ...settings, triggers: Object.fromEntries(Object.entries(triggers).filter(([, trigger]) => !triggerProblem(trigger))) };
+    });
+  }
+
+  /** `null` takes the platform's trigger away, which leaves the version's own. */
+  async putTrigger(tenant: string, workflow: string, trigger: Trigger | null): Promise<void> {
+    await this.changeSettings(tenant, (settings) => {
+      const { [workflow]: _old, ...others } = settings.triggers ?? {};
+      return { ...settings, triggers: trigger ? { ...others, [workflow]: trigger } : others };
+    }, () => this.refreshTriggers(tenant));
+  }
+
+  /** One at a time per tenant: a second change would close the project whose triggers the first is still arming. */
+  private changeSettings(tenant: string, change: (stored: TenantSettings) => TenantSettings, then?: () => Promise<void>): Promise<void> {
+    const turn = (this.changing.get(tenant) ?? Promise.resolve()).then(async () => {
+      await this.store(tenant).changeSettings<TenantSettings>(async (stored) => {
+        const next = change(stored ?? {});
+        await this.check(next);
+        return next;
+      });
+      await this.reopen(tenant);
+      await then?.();
+    });
+    this.changing.set(tenant, turn.catch(() => undefined));
+    return turn;
   }
 
   /** Opens the tenant on first use. A tenant comes into being when it is first named. */
@@ -187,7 +217,7 @@ export class Platform {
     const settings = await this.settings(id);
     // Settings stored by a version that checked less are checked now: what is wrong fails this tenant, by name, and no other.
     checkSettings(settings, null);
-    if (!(await store.getSettings())) await store.putSettings({});
+    if (!(await store.getSettings())) await store.changeSettings((stored) => stored ?? {});
     await store.abandonJobs(Date.now());
     const config: Config = {
       ...this.base,
@@ -303,7 +333,14 @@ export class Platform {
     const project = await this.tenant(tenant);
     const worker = await project.worker((event) => this.options.onEvent?.(tenant, event));
     this.workers.set(tenant, worker);
-    await worker.start();
+    try {
+      await worker.start();
+    } catch (error) {
+      // In the map it counts as running, and nobody would start this tenant again.
+      if (this.workers.get(tenant) === worker) this.workers.delete(tenant);
+      await worker.stop();
+      throw error;
+    }
   }
 
   /** The outbox, at least once: an event stays due until the platform answers 2xx. */

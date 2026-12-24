@@ -327,6 +327,7 @@ class Trigger2(TypedDict, total=False):
     type: Literal["cron"]
     schedule: str
     timezone: str
+    catchUp: bool
 
 
 class Trigger3(TypedDict, total=False):
@@ -340,6 +341,7 @@ class Trigger4(TypedDict, total=False):
     everySeconds: int
     itemsPath: str
     idPath: str
+    skipExisting: bool
 
 
 Trigger = Union["Trigger1", "Trigger2", "Trigger3", "Trigger4"]

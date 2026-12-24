@@ -16,7 +16,7 @@ Endpoints, relative to `/v1/tenants/{tenant}`:
 
 | | |
 |---|---|
-| `GET` `PUT` `/config` | Policy, limits, tool sources, effect and idempotency overrides, retention. Stored in the database. Secrets are never returned. |
+| `GET` `PUT` `/config` | Policy, limits, tool sources, effect and idempotency overrides, retention. Stored in the database. Secrets are never returned. `PUT` replaces the whole config, except that `triggers` left out keeps the triggers already set; `{}` clears them. |
 | `DELETE` `` (the tenant itself) | Erases every row of the tenant, and its durable-engine records. |
 | `POST /recordings`, `POST /recordings/{id}/calls`, `POST /recordings/{id}/stop` | Record the platform's own agent doing a task. Stopping returns a trace. |
 | `GET /traces/{id}` | |

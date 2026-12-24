@@ -589,9 +589,12 @@ class Journal {
       if (found && found.sig !== sig) return { failed: { code: "NON_DETERMINISM", message: `step ${seq} was ${found.kind} ${found.name}, but the run asked for its fallback agent` } } as Outcome;
       if (found?.status === "done") return { ok: found.output } as Outcome;
       if (found?.status === "error") return { failed: found.error! } as Outcome;
+      const steps = await this.deps.store.listSteps(this.run.id);
+      // An agent that cannot be told what became of a call may make it again. A replay settles that call first.
+      const open = steps.find((step) => step.seq < seq && step.status !== "done" && step.status !== "error");
+      if (open) throw new Error(`step ${open.seq}, ${open.name}, has no result: no agent can go on from there`);
       // Once per run, however often the fallback is resumed: every fallback is a failure someone should look at.
       if (!found) await this.deps.store.recordFailure(this.run, failure.step ?? "script", failure);
-      const steps = await this.deps.store.listSteps(this.run.id);
       const agentCalls = await this.deps.store.agentCallsBefore(this.run.id, seq);
       const writes = steps.flatMap((step): Pick<Step, "sig" | "status" | "effect" | "output">[] => (step.kind === "tool"
         ? [{ ...step, sig: signature(step.name, step.input) }]

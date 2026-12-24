@@ -207,6 +207,18 @@ describe("a script cannot get past the policy", () => {
     expect(bench.world.writes).toEqual([]);
   });
 
+  it("a write the script did not wait for still waits for a person, and is made after the yes", async () => {
+    bench = await open({ config: askAppend });
+    await activate(bench, SOURCE.replace("await tools.sheet.append(", "void tools.sheet.append("));
+    bench.world.items = [{ id: "b", cents: 3450 }];
+    const run = await runOnce(bench);
+    expect(run.status).toBe("waiting");
+    const [approval] = await bench.project.store.listApprovals({ status: "pending" });
+    await (await bench.project.runtime()).decide(approval!.id, { approved: true, by: "Ada" });
+    await until(async () => (await bench.project.store.getRun(run.id))!.status === "completed", "the run to end");
+    expect(bench.world.writes.map((write) => write.args)).toEqual([{ id: "b", euros: 34.5 }]);
+  });
+
   it("a script that swallows a denial still sends nothing", async () => {
     bench = await open();
     await activate(bench, SOURCE.replace("await tools.sheet.append({ id: item.id, euros: item.cents / 100 })",

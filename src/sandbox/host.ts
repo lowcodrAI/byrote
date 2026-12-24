@@ -81,10 +81,21 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
       // overlap, because they touch nothing; everything else waits for what came before it.
       let queue: Promise<void> = Promise.resolve();
       let barrier: Promise<void> = Promise.resolve();
-      /** Ends the run once the calls under way are journaled, so that whoever goes on from here knows of them. */
-      const end = (reason: unknown) => {
+      /** What a call ended with instead of an answer for the script: a question for a person, or a fault of byrote's own. */
+      let stopped: { reason: unknown } | null = null;
+      /**
+       * Ends the run once the calls under way are journaled, so that whoever goes on from here knows of them. The script
+       * may have returned or failed while a call was under way: a call that stopped the run outranks what it said.
+       */
+      const end = (settle: () => void) => void queue.then(() => {
         over = true;
-        void queue.then(() => refuse(reason));
+        if (stopped) refuse(stopped.reason);
+        else settle();
+      });
+      const stop = (reason: unknown) => {
+        over = true;
+        stopped ??= { reason };
+        end(() => undefined);
       };
       const answer = async (id: number, call: BridgeCall, before: Promise<void>, start: Promise<void>) => {
         let send: () => void;
@@ -94,7 +105,7 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
           const value = await request.onCall(call);
           send = () => post({ t: "result", id, ok: true, json: JSON.stringify(value ?? null) });
         } catch (error) {
-          send = error instanceof StepFailure ? () => post({ t: "result", id, ok: false, json: JSON.stringify(error.error) }) : () => end(error);
+          send = error instanceof StepFailure ? () => post({ t: "result", id, ok: false, json: JSON.stringify(error.error) }) : () => stop(error);
         }
         await before;
         send();
@@ -113,7 +124,10 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
           }
         }
         const message = readMessage(parsed);
-        if (!message) return end(new ByroteError("SCRIPT_ERROR", "the sandbox sent a malformed message"));
+        if (!message) {
+          over = true;
+          return end(() => refuse(new ByroteError("SCRIPT_ERROR", "the sandbox sent a malformed message")));
+        }
         switch (message.t) {
           case "ready":
             driver = message.driver;
@@ -137,15 +151,15 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
             return;
           case "done":
             // Settle only after calls the script forgot to await have been journaled.
-            void queue.then(() => resolve(message.value));
+            end(() => resolve(message.value));
             return;
           case "fail":
-            void queue.then(() => reject(scriptError(message.error)));
+            end(() => refuse(scriptError(message.error)));
         }
       });
       child.on("error", (error) => reject(new ByroteError("SANDBOX_UNAVAILABLE", error.message)));
       child.on("exit", (code, sig) => {
-        void queue.then(() => limit("LIMIT_MEMORY", `the sandbox process died (${sig ?? `exit ${code}`}); the usual cause is the ${limits.memoryMb} MB limit`));
+        end(() => limit("LIMIT_MEMORY", `the sandbox process died (${sig ?? `exit ${code}`}); the usual cause is the ${limits.memoryMb} MB limit`));
       });
 
       post({

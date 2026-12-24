@@ -126,6 +126,52 @@ describe.each(DATABASES)("a result byrote could not record, on %s", (database) =
     expect(rows()).toEqual(["c", "a", "b"]);
   });
 
+  /** Row a is refused, so the script has failed while row b is still under way. */
+  const together = async (onFailure: "agent" | "fail") => {
+    rounds = 0;
+    bench = await open({
+      database, config: { onFailure: { "*": onFailure } },
+      provider: agent(async (request) => {
+        rounds++;
+        await request.call("sheet.append", { id: "b", euros: 34.5 });
+        return "Row b is in.";
+      }),
+    });
+    await activate(bench, SOURCE.replace(
+      "for (const item of items) await tools.sheet.append({ id: item.id, euros: item.cents / 100 });",
+      "await Promise.all(items.map((item) => tools.sheet.append({ id: item.id, euros: item.cents / 100 })));",
+    ));
+    const answerOf = bench.world.answer.bind(bench.world);
+    bench.world.answer = (name) => {
+      if (name === "sheet.append" && row(bench.world.sent.at(-1)!.args) === "a") throw new ToolFailure("the sheet refused the row");
+      return answerOf(name);
+    };
+  };
+  it.each([["gets no answer", "agent"], ["gets no answer", "fail"], ["is made and not recorded", "agent"], ["is made and its record is dropped", "agent"]] as const)(
+    "is asked about when the script had already failed and the write %s: onFailure %s", async (what, onFailure) => {
+      await together(onFailure);
+      let tries = 0;
+      bench.world.before = async (tool, args) => {
+        if (tool !== "sheet.append" || row(args) !== "b" || ++tries > 1) return;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (what === "gets no answer") throw new Error("socket hang up");
+      };
+      if (what === "is made and not recorded") breaks("moveStep", secondWriteDone);
+      if (what === "is made and its record is dropped") {
+        // Nothing reports the loss: only the journal shows it.
+        const { store } = bench.project;
+        const real = store.moveStep.bind(store);
+        let drops = 1;
+        store.moveStep = async (runId, seq, from, to, sql) => (secondWriteDone(runId, seq, from, to) && drops-- > 0 ? undefined : real(runId, seq, from, to, sql));
+      }
+      const run = await runOnce(bench);
+      expect([run.status, tries, rounds, await questions()]).toEqual(["waiting", 1, 0, 1]);
+      expect(await question(bench)).toMatchObject({ kind: "in_doubt", details: { args: { id: "b", euros: 34.5 } } });
+      const ended = await answer(bench, run, { approved: true, response: { alreadyDone: true, output: { ok: true } } });
+      // Row a was refused, so the script still fails. An agent that follows gets row b's answer from the journal.
+      expect([ended.status, tries, rounds]).toEqual(onFailure === "agent" ? ["completed", 1, 1] : ["failed", 1, 0]);
+    });
+
   it("leaves a model's answer that comes meanwhile in the journal, and asks for it once", async () => {
     let slow = 0;
     const provider = stubProvider([(prompt) => ({ tone: prompt.includes("second") ? "dry" : "warm" })]);

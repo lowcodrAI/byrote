@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A cron time that passes while no worker is running is run once at the next start, for the last time that passed. It used to be skipped, and nothing said so. A schedule that is new, changed or resumed owes nothing, and the first start after the upgrade catches nothing up. `"catchUp": false` in the trigger lets missed times go.
+- Fixed: two workers more than a second apart could each start a run for the same cron time.
 - byrote speaks MCP revision 2026-07-28, as a client and as a server, next to the revisions before it. A server that speaks only the new one could not be used. byrote asks each server which protocol it speaks, so nothing has to be configured. It now uses version 2 of the MCP SDK, which brings 73 fewer packages into an install.
 - An answer from a server over stdio may weigh 32 MB, as one from a tenant's URL may. At 10 MB the connection was closed.
 - A tool that answers with a question instead of a result (`input_required`, new in that revision) is not answered: a read fails, and a write waits for a person, who is told why. Library: `ToolAsks`.

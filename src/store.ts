@@ -513,6 +513,33 @@ export class Store {
   }
 
   /**
+   * Until when this trigger was watched for this workflow, or null when it was not the one it had. Kept beside the
+   * seen items: what a trigger has seen of the clock is its last moment, not each one.
+   */
+  async watchedUntil(workflow: string, trigger: string): Promise<number | null> {
+    const [row] = await this.db.query(`SELECT seen_at FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3`, [this.tenant, workflow, `armed:${trigger}`]);
+    return row ? Number(row.seen_at) : null;
+  }
+
+  /** The trigger a workflow has now. The one before it is forgotten: set again after a pause, it owes nothing for the time between. */
+  async watch(workflow: string, trigger: string, until: number): Promise<void> {
+    const key = `armed:${trigger}`;
+    await this.db.tx(async (sql) => {
+      await sql.exec(`DELETE FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key LIKE 'armed:%' AND item_key <> $3`, [this.tenant, workflow, key]);
+      await sql.exec(
+        `INSERT INTO br_trigger_seen (tenant_id, workflow, item_key, seen_at) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (tenant_id, workflow, item_key) DO UPDATE SET seen_at = excluded.seen_at WHERE br_trigger_seen.seen_at < excluded.seen_at`,
+        [this.tenant, workflow, key, until],
+      );
+    });
+  }
+
+  /** Moves the moment forward, for the trigger the workflow still has: a worker that has not heard of a change brings nothing back. */
+  async watched(workflow: string, trigger: string, until: number): Promise<void> {
+    await this.db.exec(`UPDATE br_trigger_seen SET seen_at = $4 WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3 AND seen_at < $4`, [this.tenant, workflow, `armed:${trigger}`, until]);
+  }
+
+  /**
    * Deletes finished runs, their journal and decided run approvals, and traces no version
    * refers to. Versions, verifications and version approvals are the audit trail: kept.
    */
@@ -530,7 +557,8 @@ export class Store {
            AND id NOT IN (SELECT trace_id FROM br_versions WHERE tenant_id = $1 AND trace_id IS NOT NULL)
            AND id NOT IN (SELECT trace_id FROM br_workflow_traces WHERE tenant_id = $1)
            AND NOT EXISTS (SELECT 1 FROM br_versions v WHERE v.tenant_id = $1 AND v.trace_ids LIKE '%"' || br_traces.id || '"%')`, args);
-      await sql.exec(`DELETE FROM br_trigger_seen WHERE tenant_id = $1 AND seen_at < $2`, args);
+      // Not the moment a trigger was last watched: a yearly schedule must outlive a month of retention.
+      await sql.exec(`DELETE FROM br_trigger_seen WHERE tenant_id = $1 AND seen_at < $2 AND item_key NOT LIKE 'armed:%'`, args);
       return { runs, steps, traces };
     });
   }

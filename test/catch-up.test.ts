@@ -1,0 +1,114 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { Worker, type WorkerEvent } from "../src/triggers/worker.js";
+import type { Trigger } from "../src/types.js";
+import { activate, DATABASES, open, SOURCE, until, type Bench } from "./helpers.js";
+
+// Due once a year, so a test never meets a slot of its own: the last one was on the first of January.
+const YEARLY: Trigger = { type: "cron", schedule: "0 0 1 1 *" };
+const NEW_YEAR = Date.UTC(new Date().getUTCFullYear(), 0, 1);
+
+describe.each(DATABASES)("a cron time that passed while no worker was running, on %s", (database) => {
+  let bench: Bench;
+  let trigger: Trigger;
+  const workers: Worker[] = [];
+  const events: WorkerEvent[] = [];
+  afterEach(async () => {
+    await down();
+    events.length = 0;
+    await bench.project.close();
+  });
+
+  const up = async () => {
+    const { store, config } = bench.project;
+    const worker = new Worker({ store, config, runtime: await bench.project.runtime(), transport: await bench.project.tools(), triggerFor: async () => trigger, onEvent: (event) => events.push(event) });
+    workers.push(worker);
+    await worker.start();
+  };
+  const down = async () => { for (const worker of workers.splice(0)) await worker.stop(); };
+  /** As if the last worker had stopped then. */
+  const since = (at: number) => bench.project.store.db.exec(`UPDATE br_trigger_seen SET seen_at = $2 WHERE tenant_id = $1 AND item_key LIKE 'armed:%'`, [bench.project.config.tenant, at]);
+  const runs = () => bench.project.store.listRuns({});
+  const served = async (first: Trigger = YEARLY) => {
+    bench = await open({ database });
+    trigger = first;
+    await activate(bench);
+    await up();
+    await down();
+  };
+
+  it("is run once, for that time, by whichever worker comes back first", async () => {
+    await served();
+    expect(await runs(), "a new schedule owes nothing").toEqual([]);
+    // Three of them passed.
+    await since(NEW_YEAR - 2.5 * 365 * 86_400_000);
+    await Promise.all([up(), up()]);
+    await until(async () => (await runs())[0]?.status === "completed", "the missed run");
+    expect((await runs()).map(({ trigger: by, now }) => ({ by, now }))).toEqual([{ by: "cron", now: NEW_YEAR }]);
+    await down();
+    // Its run is deleted by retention, and with it the key that would have stopped a second one.
+    await bench.project.store.prune(0);
+    expect(await runs()).toEqual([]);
+    await up();
+    expect(await runs()).toEqual([]);
+  });
+
+  it("is still owed after retention, and by the version that took over", async () => {
+    await served();
+    await since(NEW_YEAR - 86_400_000);
+    await bench.project.store.prune(1);
+    const next = await activate(bench, `${SOURCE}\n// the next version\n`);
+    await up();
+    expect((await runs()).map(({ version, now }) => ({ version, now }))).toEqual([{ version: next.version, now: NEW_YEAR }]);
+  });
+
+  it("is let go when the trigger says so, or when the schedule was changed or paused in between", async () => {
+    await served({ ...YEARLY, catchUp: false } as Trigger);
+    await since(NEW_YEAR - 86_400_000);
+    await up();
+    await down();
+    for (const between of [{ type: "manual" }, { type: "cron", schedule: "0 0 2 1 *" }] as Trigger[]) {
+      trigger = YEARLY;
+      await up();
+      await down();
+      await since(NEW_YEAR - 86_400_000);
+      trigger = between;
+      await up();
+      await down();
+      trigger = YEARLY;
+      await up();
+      await down();
+    }
+    expect(await runs()).toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  it("is run late when it was the schedule's only one", async () => {
+    await served({ type: "cron", schedule: "2026-01-01T07:00:00", timezone: "Europe/Paris" });
+    await since(Date.UTC(2025, 11, 31));
+    await up();
+    expect((await runs()).map((run) => run.now)).toEqual([Date.UTC(2026, 0, 1, 6)]);
+  });
+
+  it("names one slot, however late a worker's timer is", async () => {
+    await served({ type: "cron", schedule: "*/2 * * * * *" });
+    await up();
+    const next = Math.ceil((Date.now() + 200) / 2_000) * 2_000;
+    await new Promise((resolve) => setTimeout(resolve, next - 100 - Date.now()));
+    // A machine too busy to look at its clock until more than a second after the slot.
+    while (Date.now() < next + 1_200);
+    await until(async () => (await runs()).some((run) => run.now >= next), "the late slot");
+    await down();
+    expect((await runs()).map((run) => run.now % 2_000)).toEqual((await runs()).map(() => 0));
+  });
+
+  it("is not made up for a slot that was fired", async () => {
+    await served({ type: "cron", schedule: "* * * * * *" });
+    await up();
+    await until(async () => (await runs()).length >= 2, "two slots");
+    await down();
+    await up();
+    await down();
+    const slots = (await runs()).map((run) => run.now);
+    expect(new Set(slots).size).toBe(slots.length);
+  });
+});

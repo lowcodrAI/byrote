@@ -76,6 +76,16 @@ Choose one when you compile.
 
 A poll tool has to be read-only. Each new id starts one run, with the item as `input.item`. `everySeconds` is a whole number from 1 to 2,147,483, about 24 days, which is the longest a timer holds.
 
+### A cron time that was missed
+
+A time that passes while no worker is running is not lost. The next worker to start runs the workflow once, for the last time that passed, however many did. The run gets that time as its `new Date()`, so a report for Monday is still Monday's. Two workers starting together start one run.
+
+Nothing is owed by a schedule that is new, or was changed or set to manual in between. For a workflow that has no use late, set `"catchUp": false`:
+
+```json
+{ "type": "cron", "schedule": "0 7 * * *", "timezone": "Europe/Paris", "catchUp": false }
+```
+
 ### Signed webhooks
 
 The body is the workflow's input. Sign it with the secret. `BYROTE_WEBHOOK_SECRET` holds it, unless a trigger file names another variable in `secretEnv`:

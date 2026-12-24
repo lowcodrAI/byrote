@@ -26,6 +26,9 @@
         },
         "timezone": {
           "type": "string"
+        },
+        "catchUp": {
+          "type": "boolean"
         }
       },
       "required": [

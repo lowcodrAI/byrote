@@ -503,7 +503,7 @@ export class Store {
     return (await this.db.query(`SELECT 1 AS yes FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3`, [this.tenant, workflow, key])).length > 0;
   }
 
-  /** Seeing an item again refreshes it, so retention never re-arms one that is still listed. */
+  /** Seeing an item again refreshes it: what is still listed is never forgotten. */
   async markSeen(workflow: string, key: string): Promise<void> {
     await this.db.exec(
       `INSERT INTO br_trigger_seen (tenant_id, workflow, item_key, seen_at) VALUES ($1, $2, $3, $4)
@@ -540,8 +540,22 @@ export class Store {
   }
 
   /**
+   * Forgets the items that had been off the list for this long when the workflow last polled. Counted from that poll
+   * and not from today: nobody was looking while the worker was down, or between two polls a week apart, and an item
+   * forgotten while it is still listed would run a second time.
+   */
+  async forgetSeen(workflow: string, olderThanMs: number): Promise<void> {
+    await this.db.exec(
+      `DELETE FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key LIKE 'poll:%' AND seen_at <
+         (SELECT MAX(seen_at) FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key LIKE 'poll:%' AND seen_at <= $4) - $3`,
+      [this.tenant, workflow, olderThanMs, Date.now()],
+    );
+  }
+
+  /**
    * Deletes finished runs, their journal and decided run approvals, and traces no version
-   * refers to. Versions, verifications and version approvals are the audit trail: kept.
+   * refers to. Versions, verifications and version approvals are the audit trail: kept. So is what a poll has
+   * seen, see `forgetSeen`, and when a schedule was last watched: a yearly one outlives a month of retention.
    */
   async prune(olderThanDays: number): Promise<{ runs: number; steps: number; traces: number }> {
     const cutoff = Date.now() - olderThanDays * 86_400_000;
@@ -557,8 +571,6 @@ export class Store {
            AND id NOT IN (SELECT trace_id FROM br_versions WHERE tenant_id = $1 AND trace_id IS NOT NULL)
            AND id NOT IN (SELECT trace_id FROM br_workflow_traces WHERE tenant_id = $1)
            AND NOT EXISTS (SELECT 1 FROM br_versions v WHERE v.tenant_id = $1 AND v.trace_ids LIKE '%"' || br_traces.id || '"%')`, args);
-      // Not the moment a trigger was last watched: a yearly schedule must outlive a month of retention.
-      await sql.exec(`DELETE FROM br_trigger_seen WHERE tenant_id = $1 AND seen_at < $2 AND item_key NOT LIKE 'armed:%'`, args);
       return { runs, steps, traces };
     });
   }

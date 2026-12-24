@@ -81,6 +81,11 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
       // overlap, because they touch nothing; everything else waits for what came before it.
       let queue: Promise<void> = Promise.resolve();
       let barrier: Promise<void> = Promise.resolve();
+      /** Ends the run once the calls under way are journaled, so that whoever goes on from here knows of them. */
+      const end = (reason: unknown) => {
+        over = true;
+        void queue.then(() => refuse(reason));
+      };
       const answer = async (id: number, call: BridgeCall, before: Promise<void>, start: Promise<void>) => {
         let send: () => void;
         try {
@@ -89,7 +94,7 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
           const value = await request.onCall(call);
           send = () => post({ t: "result", id, ok: true, json: JSON.stringify(value ?? null) });
         } catch (error) {
-          send = error instanceof StepFailure ? () => post({ t: "result", id, ok: false, json: JSON.stringify(error.error) }) : () => reject(error);
+          send = error instanceof StepFailure ? () => post({ t: "result", id, ok: false, json: JSON.stringify(error.error) }) : () => end(error);
         }
         await before;
         send();
@@ -108,7 +113,7 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
           }
         }
         const message = readMessage(parsed);
-        if (!message) return reject(new ByroteError("SCRIPT_ERROR", "the sandbox sent a malformed message"));
+        if (!message) return end(new ByroteError("SCRIPT_ERROR", "the sandbox sent a malformed message"));
         switch (message.t) {
           case "ready":
             driver = message.driver;

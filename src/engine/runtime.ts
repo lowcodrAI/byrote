@@ -13,6 +13,8 @@ import type { Approval, Attempt, Effect, Json, JsonSchema, PinnedTool, Run, Step
 import type { DurableEngine, DurableStep } from "./engine.js";
 
 const LEASE_MS = 15_000;
+/** How often an attempt goes back to the start of the journal when byrote could not read or write it. */
+const REPLAYS = 3;
 
 export interface RuntimeDeps {
   store: Store;
@@ -165,9 +167,35 @@ export class Runtime {
       );
     }, LEASE_MS / 3);
 
-    const run = (await store.getRun(runId))!;
     const active = () => performance.now() - started;
     const progress = { step: "script" };
+    try {
+      const run = (await store.getRun(runId))!;
+      for (let faults = 0; ; faults++) {
+        try {
+          // The lease may have gone to someone else while the database was away.
+          if (faults && !(await store.renewLease(runId, this.owner, LEASE_MS))) return "busy";
+          return await this.replay(run, step, lost.signal, progress, active);
+        } catch (error) {
+          if (lost.signal.aborted) return "busy";
+          if (faults === REPLAYS) return await this.fail(run, progress, error, active);
+          await new Promise((resolve) => setTimeout(resolve, 200 * 4 ** faults));
+        }
+      }
+    } finally {
+      clearInterval(heartbeat);
+      for (const done of [...(this.settled.get(runId) ?? [])]) done();
+    }
+  }
+
+  /**
+   * The run from the top, answered from the journal as far as it goes. Throws when byrote itself failed, which is
+   * nearly always its database: a write may then have gone out without its result on disk. That is a crash in all
+   * but name, so the next replay settles it as one, and no agent finishes a run whose journal cannot be trusted.
+   */
+  private async replay(run: Run, step: DurableStep, lost: AbortSignal, progress: { step: string }, active: () => number): Promise<string> {
+    const { store } = this.deps;
+    progress.step = "script";
     let journal: Journal | null = null;
     try {
       const bundle = await store.getVersion(run.workflow, run.version);
@@ -181,30 +209,32 @@ export class Runtime {
         seed: Number.parseInt(sha256(run.id).slice(0, 8), 16),
         limits: capLimits(this.deps.config.limits, bundle.envelope.limits),
         driver: this.deps.config.sandbox.driver,
-        signal: lost.signal,
+        signal: lost,
         onCall: (call) => calls.handle(call),
         onLog: (parts) => this.deps.onLog?.(run.id, parts),
       });
-      await store.settleRun(runId, this.owner, { status: "completed", output, activeMs: active() });
+      await store.settleRun(run.id, this.owner, { status: "completed", output, activeMs: active() });
       return "completed";
     } catch (error) {
       if (error instanceof Suspend) {
-        await store.settleRun(runId, this.owner, { status: "waiting", activeMs: active() });
+        await store.settleRun(run.id, this.owner, { status: "waiting", activeMs: active() });
         return "waiting";
       }
       // Whoever took the lease owns the outcome now.
-      if (lost.signal.aborted) return "busy";
-      const failure: SerializedError = { ...serializeError(error), step: progress.step };
-      if (journal && FALLS_BACK.has(failure.code) && onFailureFor(this.deps.config, run.workflow) === "agent") {
-        return await this.fallBack(run, journal, failure, active).catch((error: unknown) => (lost.signal.aborted ? "busy" : Promise.reject(error)));
+      if (lost.aborted) return "busy";
+      if (!(error instanceof ByroteError)) throw error;
+      if (journal && FALLS_BACK.has(error.code) && onFailureFor(this.deps.config, run.workflow) === "agent") {
+        return this.fallBack(run, journal, { ...serializeError(error), step: progress.step }, active);
       }
-      const owned = await store.settleRun(runId, this.owner, { status: "failed", error: failure, activeMs: active() });
-      if (owned) await store.recordFailure(run, progress.step, failure);
-      return "failed";
-    } finally {
-      clearInterval(heartbeat);
-      for (const done of [...(this.settled.get(runId) ?? [])]) done();
+      return this.fail(run, progress, error, active);
     }
+  }
+
+  private async fail(run: Run, progress: { step: string }, error: unknown, active: () => number): Promise<string> {
+    const failure: SerializedError = { ...serializeError(error), step: progress.step };
+    const owned = await this.deps.store.settleRun(run.id, this.owner, { status: "failed", error: failure, activeMs: active() });
+    if (owned) await this.deps.store.recordFailure(run, progress.step, failure);
+    return "failed";
   }
 
   /** The rest of the run goes to an agent. The run says so, and what the agent cost. */
@@ -669,7 +699,8 @@ class Journal {
       await store.openAgentCall({ runId: run, seq, n, tool: name, sig: callSig, effect, input: args, ...(effect === "write" && !doubt ? { key } : {}) });
       const answer = doubt
         ? { stop: { doubt: { tool: name, args, reason: `An agent makes this write again. ${doubt}` } } }
-        : await this.agentInvoke(seq, n, name, args, effect, key, decision.permit);
+        // A tool that fails is an answer here. What is thrown is byrote's own failure to record one.
+        : await this.agentInvoke(seq, n, name, args, effect, key, decision.permit).catch((fault: unknown) => ({ stop: { fault } }));
       if ("stop" in answer) {
         stopped ??= answer.stop;
         stop.abort();
@@ -752,7 +783,8 @@ class Journal {
     }
   }
 
-  private stopAgent(seq: number, call: BridgeCall, stop: AgentStop): Promise<Outcome> {
+  private async stopAgent(seq: number, call: BridgeCall, stop: AgentStop): Promise<Outcome> {
+    if ("fault" in stop) throw stop.fault;
     if ("failed" in stop) return this.fail(seq, "intent", stop.failed);
     return this.park(seq, call, "intent", "in_doubt", `Did ${stop.doubt.tool} happen?`, {
       reason: `${stop.doubt.reason} Say whether it happened; the agent then goes on.`,
@@ -804,8 +836,8 @@ interface AgentPlan {
   madeOnce?: Set<string>;
 }
 
-/** Why an agent step stopped before the agent was done: a lost connection, or a write nobody knows happened. */
-type AgentStop = { failed: SerializedError } | { doubt: { tool: string; args: Json; reason: string } };
+/** Why an agent step stopped before the agent was done: a lost connection, a write nobody knows happened, or byrote's own fault. */
+type AgentStop = { failed: SerializedError } | { doubt: { tool: string; args: Json; reason: string } } | { fault: unknown };
 
 /** The server is there and answered, though not with what became of the call. */
 const answered = (error: unknown): boolean => error instanceof ToolAsks || error instanceof AnswerRefused;

@@ -108,6 +108,46 @@ describe.each(["isolated-vm", "quickjs"] as const)("the %s sandbox", (driver) =>
     expect(seen).toEqual(["a.ask"]);
   });
 
+  // What the script says while a call is under way must not hide what that call ends with: a write that waits for a person.
+  it.each([
+    ["returns", "void tools.a.slow({}); return 1;"],
+    ["throws", "void tools.a.slow({}); throw new Error('mine');"],
+    ["fails on an earlier call", "await Promise.all([tools.a.refused({}), tools.a.slow({})]);"],
+    ["sends a malformed message", "void tools.a.slow({}); await agent({ name: 'x'.repeat(1001) });"],
+    ["runs out of memory", "void tools.a.slow({}); const all = []; for (;;) all.push(new Array(1e5).fill(all.length));"],
+  ])("ends with the call that stopped the run when the script meanwhile %s", async (_name, body) => {
+    for (const reason of [new Suspend("apr_1"), new Error("the database is away")]) {
+      const seen: string[] = [];
+      const onCall = async (call: BridgeCall): Promise<Json> => {
+        seen.push(call.name);
+        if (call.name === "a.refused") throw new StepFailure(new ByroteError("TOOL_ERROR", "no"));
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        throw reason;
+      };
+      await expect(run(body, { onCall, limits: { memoryMb: 32, wallMs: 20_000 } })).rejects.toBe(reason);
+      expect(seen.at(-1)).toBe("a.slow");
+    }
+  });
+
+  // Verification answers at once and a tool does not: a call made after the ending was seen by one and not by the other.
+  describe.each([["returned", "return 1;"], ["failed", "throw new Error('mine');"], ["sent a malformed message", "await agent({ name: 'x'.repeat(1001) });"]])("once the script has %s", (_how, ending) => {
+    it.each([
+      ["a tool", "void llm({ name: 'one' }).then(() => tools.a.late({})); void tools.a.slow({});"],
+      ["a model", "void llm({ name: 'one' }).then(() => llm({ name: 'a.late' })); void llm({ name: 'a.slow' });"],
+    ])("makes the calls it had asked for, and no call to %s that it asks for later", async (_what, body) => {
+      const seen: string[] = [];
+      const onCall = async (call: BridgeCall): Promise<Json> => {
+        seen.push(call.name);
+        if (call.name === "a.slow") await new Promise((resolve) => setTimeout(resolve, 300));
+        return null;
+      };
+      await run(`${body} ${ending}`, { onCall }).then((output) => expect(output).toBe(1), (error) => expect(error).toMatchObject({ code: "SCRIPT_ERROR" }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(seen).toHaveLength(2);
+      expect(seen.at(-1)).toBe("a.slow");
+    });
+  });
+
   it("overlaps llm() calls, answers them in order, and holds writes behind them", async () => {
     const log: string[] = [];
     const onCall = async (call: BridgeCall): Promise<Json> => {

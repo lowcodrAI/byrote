@@ -81,6 +81,26 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
       // overlap, because they touch nothing; everything else waits for what came before it.
       let queue: Promise<void> = Promise.resolve();
       let barrier: Promise<void> = Promise.resolve();
+      /**
+       * The script has ended, or the child sent what it must not. Every call it made before that is in the queue and is
+       * made; none after it is, or a replay, which has the answers at once, would find other calls than the first time.
+       */
+      let closed = false;
+      /** What a call ended with instead of an answer for the script: a question for a person, or a fault of byrote's own. */
+      let stopped: { reason: unknown } | null = null;
+      /**
+       * Ends the run once the calls under way are journaled, so that whoever goes on from here knows of them. The script
+       * may have returned or failed while a call was under way: a call that stopped the run outranks what it said.
+       */
+      const end = (settle: () => void) => {
+        closed = true;
+        void queue.then(() => (stopped ? refuse(stopped.reason) : settle()));
+      };
+      const stop = (reason: unknown) => {
+        over = true;
+        stopped ??= { reason };
+        end(() => undefined);
+      };
       const answer = async (id: number, call: BridgeCall, before: Promise<void>, start: Promise<void>) => {
         let send: () => void;
         try {
@@ -89,7 +109,7 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
           const value = await request.onCall(call);
           send = () => post({ t: "result", id, ok: true, json: JSON.stringify(value ?? null) });
         } catch (error) {
-          send = error instanceof StepFailure ? () => post({ t: "result", id, ok: false, json: JSON.stringify(error.error) }) : () => reject(error);
+          send = error instanceof StepFailure ? () => post({ t: "result", id, ok: false, json: JSON.stringify(error.error) }) : () => stop(error);
         }
         await before;
         send();
@@ -108,7 +128,7 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
           }
         }
         const message = readMessage(parsed);
-        if (!message) return reject(new ByroteError("SCRIPT_ERROR", "the sandbox sent a malformed message"));
+        if (!message) return end(() => refuse(new ByroteError("SCRIPT_ERROR", "the sandbox sent a malformed message")));
         switch (message.t) {
           case "ready":
             driver = message.driver;
@@ -116,6 +136,7 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
           case "unavailable":
             return reject(new ByroteError("SANDBOX_UNAVAILABLE", `no isolate could be loaded, refusing to run (${message.message})`));
           case "call": {
+            if (closed) return;
             if (++toolCalls > limits.maxToolCalls) return limit("LIMIT_TOOL_CALLS", `the run made more than ${limits.maxToolCalls} calls`);
             const call: BridgeCall = { kind: message.kind, name: message.name, args: message.value };
             const overlaps = call.kind === "llm";
@@ -132,15 +153,15 @@ export async function runSandboxed(request: SandboxRequest): Promise<SandboxResu
             return;
           case "done":
             // Settle only after calls the script forgot to await have been journaled.
-            void queue.then(() => resolve(message.value));
+            end(() => resolve(message.value));
             return;
           case "fail":
-            void queue.then(() => reject(scriptError(message.error)));
+            end(() => refuse(scriptError(message.error)));
         }
       });
       child.on("error", (error) => reject(new ByroteError("SANDBOX_UNAVAILABLE", error.message)));
       child.on("exit", (code, sig) => {
-        void queue.then(() => limit("LIMIT_MEMORY", `the sandbox process died (${sig ?? `exit ${code}`}); the usual cause is the ${limits.memoryMb} MB limit`));
+        end(() => limit("LIMIT_MEMORY", `the sandbox process died (${sig ?? `exit ${code}`}); the usual cause is the ${limits.memoryMb} MB limit`));
       });
 
       post({

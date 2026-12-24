@@ -32,7 +32,7 @@ When the script stops with `OUTPUT_DRIFT`, `SCRIPT_ERROR` or `TOOL_ERROR`, the r
 - Writes the script already made are answered from the journal, when the agent asks for the same tool with the same arguments: one answer for each time the script made it. See the limit below.
 - Each of its calls is journaled on its own. A crash or a lost connection resumes the agent without repeating a finished write, and a write with no answer waits for a person to say whether it happened.
 - A write that failed for the script waits for a person too, when the agent makes it again: the tool may have made it before it failed. So does one that the script had made once and then failed to make a second time, since the agent's call could be either; a yes sends one, and the journal answers for the other. Nobody is [asked](./architecture#durability) for a tool that may be called again, nor, unless the script had made the write once before, for a platform's callback.
-- A lost connection (`TOOL_AUTH`) never falls back. Neither does a denial or a rejection: those were a person's decision.
+- A lost connection (`TOOL_AUTH`) never falls back. Neither does a denial or a rejection: those were a person's decision. Nor does a failure of byrote's own, such as a database it cannot write to: the journal may then lack a write that was made.
 
 The run completes with `completed_by: "agent"` and a `fallback` record: the failure, the step the agent ran as, its tokens and its cost. The investigation opens as for any failure, so the script still gets repaired. A fallback that fails too fails the run, with both errors.
 

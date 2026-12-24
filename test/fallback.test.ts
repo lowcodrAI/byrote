@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ToolFailure, ZERO_USAGE, type AgentRequest, type AgentResult, type Json, type Run } from "./api.js";
-import { activate, DATABASES, open, runOnce, SOURCE, stubProvider, until, type Bench } from "./helpers.js";
+import { activate, answer, DATABASES, open, runOnce, SOURCE, stubProvider, until, type Bench } from "./helpers.js";
 
 type Plan = (request: AgentRequest, round: number) => Promise<string>;
 
@@ -73,6 +73,41 @@ describe.each(DATABASES)("agent fallback, on %s", (database) => {
     expect(bench.world.writes.map((write) => (write.args as { id: string }).id)).toEqual(["a", "b"]);
     const calls = await bench.project.store.agentCalls(run.id, run.fallback!.seq);
     expect(calls.map((call) => [call.tool, (call.input as { id: string }).id, call.status])).toEqual([["sheet.append", "b", "done"]]);
+  });
+
+  it("takes over from a script that handled several things side by side, and goes on after a person's answer", async () => {
+    const { provider, seen } = agent(async (request) => {
+      await request.call("sheet.append", { id: "x", euros: 1 });
+      return "Thing x is in, by hand.";
+    });
+    const stages: string[] = [];
+    provider.complete = async ({ prompt }) => {
+      const stage = /stage (\w+-\w)/.exec(prompt)![1]!;
+      stages.push(stage);
+      // y's second stage is answered while z's is still under way: the script has failed by then, and y would go on.
+      if (stage === "two-z") await new Promise((resolve) => setTimeout(resolve, 500));
+      return { text: "", json: { ok: true }, usage: ZERO_USAGE, costUsd: 0, durationMs: 1, model: "stub" };
+    };
+    bench = await open({ database, provider, config: { onFailure: { "*": "agent" } } });
+    const ask = (stage: string) => `await llm({ name: "${stage}-" + id, task: "stage ${stage}-" + id, schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false } as const });`;
+    await activate(bench, SOURCE.replace("properties: {}", 'properties: { go: { type: "boolean" } }').replace("{ tools }", "{ tools, llm }").replace("  return {", `  if (input.go) await Promise.all(["x", "y", "z"].map(async (id) => {
+    ${ask("one")}
+    ${ask("two")}
+    if (id === "x") throw new Error("thing x cannot be handled");
+    ${ask("three")}
+  }));
+  return {`));
+    let lost = true;
+    bench.world.before = (tool, args) => {
+      if (tool !== "sheet.append" || (args as { id: string }).id !== "x" || !lost) return;
+      lost = false;
+      throw new Error("socket hang up");
+    };
+    const run = await runOnce(bench, { go: true });
+    expect(run).toMatchObject({ status: "waiting", error: null });
+    expect([...stages].sort()).toEqual(["one-x", "one-y", "one-z", "two-x", "two-y", "two-z"]);
+    expect(await answer(bench, run, { approved: true, response: { alreadyDone: true, output: { ok: true } } })).toMatchObject({ status: "completed", fallback: { failure: { message: "thing x cannot be handled" } } });
+    expect([seen.length, stages.length]).toEqual([2, 6]);
   });
 
   it("keeps a denied tool denied, and an ungranted one out of reach", async () => {

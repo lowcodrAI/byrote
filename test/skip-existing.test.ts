@@ -10,6 +10,7 @@ describe.each(DATABASES)("a poll that skips what is already listed, on %s", (dat
   let bench: Bench;
   let trigger: Trigger;
   const workers: Worker[] = [];
+  const polling: Promise<void>[] = [];
   const events: WorkerEvent[] = [];
   afterEach(async () => {
     await down();
@@ -21,9 +22,19 @@ describe.each(DATABASES)("a poll that skips what is already listed, on %s", (dat
     const { store, config } = bench.project;
     const worker = new Worker({ store, config, runtime: await bench.project.runtime(), transport: await bench.project.tools(), triggerFor: async () => trigger, onEvent: (event) => events.push(event) });
     workers.push(worker);
+    const poll = worker["poll"].bind(worker);
+    worker["poll"] = (...args) => {
+      const pass = poll(...args);
+      polling.push(pass);
+      return pass;
+    };
     await worker.start();
   };
-  const down = async () => { for (const worker of workers.splice(0)) await worker.stop(); };
+  /** A poll under way outlives stop(). It must not mark half of the list after a month has passed. */
+  const down = async () => {
+    for (const worker of workers.splice(0)) await worker.stop();
+    await Promise.allSettled(polling.splice(0));
+  };
   const list = (id: string) => { bench.world.items = [...bench.world.items, { id, cents: 5 }]; };
   const polls = () => bench.world.sent.filter((call) => call.tool === "shop.list").length;
   /** Two more polls than now: whatever the first of them started is there by the second. */
@@ -52,6 +63,18 @@ describe.each(DATABASES)("a poll that skips what is already listed, on %s", (dat
     await until(async () => (await ran()).length > 1, "the one that came in between");
     await polledTwice();
     expect(await ran()).toEqual(["c", "d"]);
+  });
+
+  it("does not come back to them after a month away either", async () => {
+    await begin();
+    await up();
+    await polledTwice();
+    await down();
+    await bench.project.store.db.exec(`UPDATE br_trigger_seen SET seen_at = seen_at - $2 WHERE tenant_id = $1`, [bench.project.config.tenant, 40 * 86_400_000]);
+    await (await bench.project.runtime()).prune(bench.project.config.retentionDays);
+    await up();
+    await polledTwice();
+    expect(await ran()).toEqual([]);
   });
 
   it("skips again when it is set again after a pause", async () => {

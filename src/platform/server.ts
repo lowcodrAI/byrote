@@ -372,16 +372,11 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     const trigger: unknown = request.body;
     assertTrigger(trigger);
     await (await project(platform, request)).version(request.params.name!);
-    const settings = await platform.settings(request.params.tenant!);
-    await platform.putSettings(request.params.tenant!, { ...settings, triggers: { ...settings.triggers, [request.params.name!]: trigger } });
-    await platform.refreshTriggers(request.params.tenant!);
+    await platform.putTrigger(request.params.tenant!, request.params.name!, trigger);
     return { body: { trigger: trigger as unknown as Json, source: "platform" } };
   });
   route("DELETE", t("/workflows/{name}/trigger"), async (platform, request) => {
-    const settings = await platform.settings(request.params.tenant!);
-    const { [request.params.name!]: _gone, ...rest } = settings.triggers ?? {};
-    await platform.putSettings(request.params.tenant!, { ...settings, triggers: rest });
-    await platform.refreshTriggers(request.params.tenant!);
+    await platform.putTrigger(request.params.tenant!, request.params.name!, null);
     return { status: 204, body: null };
   });
 

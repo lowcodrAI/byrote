@@ -106,7 +106,8 @@ describe.each(DATABASES)("a result byrote could not record, on %s", (database) =
     expect(rows()).toEqual(["a", "b", "c"]);
   });
 
-  it("is waited for when the sandbox stops while a write is under way", async () => {
+  it.each(["is waited for", "is asked about, if its answer cannot be saved,"])("%s when the sandbox stops while a write is under way", async (what) => {
+    const unsaved = what !== "is waited for";
     rounds = 0;
     bench = await open({ database, config: { onFailure: { "*": "agent" } }, provider: both("sheet.append") });
     // The last write is not awaited. With a third item the script then names a step in a way no message may, and is stopped.
@@ -120,7 +121,13 @@ describe.each(DATABASES)("a result byrote could not record, on %s", (database) =
     ));
     bench.world.items = [{ id: "c", cents: 100 }, { id: "a", cents: 1200 }, { id: "b", cents: 3450 }];
     bench.world.before = (tool, args) => (tool === "sheet.append" && row(args) === "b" ? new Promise((resolve) => setTimeout(resolve, 400)) : undefined);
+    if (unsaved) breaks("moveStep", (_run, seq: number, _from, to: { status: string }) => seq === 3 && to.status === "done");
     const run = await runOnce(bench);
+    if (unsaved) {
+      expect([run.status, rounds, rows()]).toEqual(["waiting", 0, ["c", "a", "b"]]);
+      expect(await question(bench)).toMatchObject({ kind: "in_doubt", details: { args: { id: "b", euros: 34.5 } } });
+      return;
+    }
     expect(run.fallback).toMatchObject({ by: "agent", failure: { message: "the sandbox sent a malformed message" } });
     expect(rounds).toBe(1);
     expect(rows()).toEqual(["c", "a", "b"]);

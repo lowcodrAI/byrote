@@ -113,18 +113,13 @@ describe.each(["isolated-vm", "quickjs"] as const)("the %s sandbox", (driver) =>
     ["returns", "void tools.a.slow({}); return 1;"],
     ["throws", "void tools.a.slow({}); throw new Error('mine');"],
     ["fails on an earlier call", "await Promise.all([tools.a.refused({}), tools.a.slow({})]);"],
-    // A call that has not started by then is not made at all. The first answer comes only once the slow call is out.
-    ["sends a malformed message", "const first = llm({ name: 'first' }); void llm({ name: 'a.slow' }); await first; await agent({ name: 'x'.repeat(1001) });"],
+    ["sends a malformed message", "void tools.a.slow({}); await agent({ name: 'x'.repeat(1001) });"],
     ["runs out of memory", "void tools.a.slow({}); const all = []; for (;;) all.push(new Array(1e5).fill(all.length));"],
   ])("ends with the call that stopped the run when the script meanwhile %s", async (_name, body) => {
     for (const reason of [new Suspend("apr_1"), new Error("the database is away")]) {
       const seen: string[] = [];
-      let out = () => {};
-      const slowIsOut = new Promise<void>((resolve) => (out = resolve));
       const onCall = async (call: BridgeCall): Promise<Json> => {
         seen.push(call.name);
-        if (call.name === "a.slow") out();
-        if (call.name === "first") return slowIsOut.then(() => null);
         if (call.name === "a.refused") throw new StepFailure(new ByroteError("TOOL_ERROR", "no"));
         await new Promise((resolve) => setTimeout(resolve, 1200));
         throw reason;
@@ -134,17 +129,23 @@ describe.each(["isolated-vm", "quickjs"] as const)("the %s sandbox", (driver) =>
     }
   });
 
-  it("sends nothing more once the script has ended and the calls it made by then are answered", async () => {
-    const seen: string[] = [];
-    const onCall = async (call: BridgeCall): Promise<Json> => {
-      seen.push(call.name);
-      if (call.name === "a.slow") await new Promise((resolve) => setTimeout(resolve, 300));
-      return null;
-    };
-    expect(await run(`void llm({ name: "one" }).then(() => tools.a.late({})); void tools.a.slow({}); return 1;`, { onCall })).toBe(1);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(seen).toHaveLength(2);
-    expect(seen).not.toContain("a.late");
+  // Verification answers at once and a tool does not: a call made after the ending was seen by one and not by the other.
+  describe.each([["returned", "return 1;"], ["failed", "throw new Error('mine');"], ["sent a malformed message", "await agent({ name: 'x'.repeat(1001) });"]])("once the script has %s", (_how, ending) => {
+    it.each([
+      ["a tool", "void llm({ name: 'one' }).then(() => tools.a.late({})); void tools.a.slow({});"],
+      ["a model", "void llm({ name: 'one' }).then(() => llm({ name: 'a.late' })); void llm({ name: 'a.slow' });"],
+    ])("makes the calls it had asked for, and no call to %s that it asks for later", async (_what, body) => {
+      const seen: string[] = [];
+      const onCall = async (call: BridgeCall): Promise<Json> => {
+        seen.push(call.name);
+        if (call.name === "a.slow") await new Promise((resolve) => setTimeout(resolve, 300));
+        return null;
+      };
+      await run(`${body} ${ending}`, { onCall }).then((output) => expect(output).toBe(1), (error) => expect(error).toMatchObject({ code: "SCRIPT_ERROR" }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(seen).toHaveLength(2);
+      expect(seen.at(-1)).toBe("a.slow");
+    });
   });
 
   it("overlaps llm() calls, answers them in order, and holds writes behind them", async () => {

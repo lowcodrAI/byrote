@@ -127,7 +127,9 @@ describe.each(DATABASES)("a cron time that passed while no worker was running, o
     await up();
     await down();
     expect(events.map((event) => event.message)).toContainEqual(expect.stringContaining("the database went away"));
-    expect(await armed()).toBeGreaterThanOrEqual((await runs())[0]!.now);
+    // The runs first: one that was under way when the worker stopped may land between the two.
+    const [made] = await runs();
+    expect(await armed()).toBeGreaterThanOrEqual(made!.now);
   });
 
   it("stays owed when it fell while a new schedule was being armed, and its run could not be started", async () => {

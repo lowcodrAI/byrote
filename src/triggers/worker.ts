@@ -16,9 +16,12 @@ const RELOAD_MS = 5_000;
 const DAY_MS = 86_400_000;
 const MAX_BODY = 1024 * 1024;
 
-/** What makes two triggers the same schedule. The version is not part of it: a new one takes over what the last one owed. */
-const identity = (trigger: Trigger): string =>
-  sha256(canonical(trigger.type === "cron" ? { type: "cron", schedule: trigger.schedule, timezone: trigger.timezone ?? "UTC" } : { type: trigger.type }));
+/** What makes two triggers the same one. The version is not part of it: a new one takes over what the last one owed. */
+const identity = (trigger: Trigger): string => {
+  if (trigger.type === "cron") return sha256(canonical({ type: "cron", schedule: trigger.schedule, timezone: trigger.timezone ?? "UTC" }));
+  if (trigger.type === "poll") return sha256(canonical({ type: "poll", tool: trigger.tool, args: trigger.args ?? {}, itemsPath: trigger.itemsPath ?? "", idPath: trigger.idPath }));
+  return sha256(canonical({ type: trigger.type }));
+};
 
 /** When the schedule was last due. Its own time, not the timer's: two workers a second apart then name one slot. */
 const lastSlot = (job: Cron, now: number): number | null => job.previousRuns(1, new Date(now + 1))[0]?.getTime() ?? null;
@@ -155,7 +158,8 @@ export class Worker {
       }
       return () => job.stop();
     }
-    await this.deps.store.watch(version.workflow, identity(trigger), Date.now());
+    // 0: watched from now on, but its first list has not been read yet.
+    await this.deps.store.watch(version.workflow, identity(trigger), trigger.type === "poll" && trigger.skipExisting ? 0 : Date.now());
     if (trigger.type === "poll") {
       // A timer given NaN, or more than it can hold, is set to 1 ms: the poll would run a thousand times a second.
       const ms = trigger.everySeconds * 1000;
@@ -203,9 +207,13 @@ export class Worker {
     if (decision.effect !== "allow") throw new ByroteError("POLICY_DENIED", `poll trigger ${trigger.tool}: ${decision.reason}`);
     const items = getPath(await transport.invoke(decision.permit, tool.name, args), trigger.itemsPath ?? "");
     if (!Array.isArray(items)) throw new ByroteError("OUTPUT_DRIFT", `poll trigger ${trigger.tool} did not return a list at "${trigger.itemsPath ?? ""}"`);
+    const keyOf = (item: Json) => `poll:${sha256(canonical(getPath(item, trigger.idPath) ?? item))}`;
+    if (trigger.skipExisting && (await store.watchedUntil(version.workflow, identity(trigger))) === 0 && (await store.firstLook(version.workflow, identity(trigger), (items as Json[]).map(keyOf)))) {
+      this.emit({ type: "skipped", workflow: version.workflow, message: `${items.length} already listed` });
+      return;
+    }
     for (const item of items as Json[]) {
-      const id = getPath(item, trigger.idPath);
-      const key = `poll:${sha256(canonical(id ?? item))}`;
+      const key = keyOf(item);
       // Mark after firing: a crash in between fires again, and the dedupe key absorbs it.
       const known = await store.hasSeen(version.workflow, key);
       if (known || (await this.fire(version.workflow, { item }, "poll", key))) await store.markSeen(version.workflow, key);

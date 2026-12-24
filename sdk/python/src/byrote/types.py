@@ -341,6 +341,7 @@ class Trigger4(TypedDict, total=False):
     everySeconds: int
     itemsPath: str
     idPath: str
+    skipExisting: bool
 
 
 Trigger = Union["Trigger1", "Trigger2", "Trigger3", "Trigger4"]

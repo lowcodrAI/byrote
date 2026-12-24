@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `"skipExisting": true` in a poll trigger: what is already listed when the trigger is set starts no run, only what comes after it. Without it, every listed item starts one, as before.
 - A cron time that passes while no worker is running is run once at the next start, for the last time that passed. It used to be skipped, and nothing said so. A schedule that is new, changed or resumed owes nothing, and the first start after the upgrade catches nothing up. `"catchUp": false` in the trigger lets missed times go.
 - Fixed: two workers more than a second apart could each start a run for the same cron time.
 - byrote speaks MCP revision 2026-07-28, as a client and as a server, next to the revisions before it. A server that speaks only the new one could not be used. byrote asks each server which protocol it speaks, so nothing has to be configured. It now uses version 2 of the MCP SDK, which brings 73 fewer packages into an install.

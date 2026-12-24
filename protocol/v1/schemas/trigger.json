@@ -67,6 +67,9 @@
         },
         "idPath": {
           "type": "string"
+        },
+        "skipExisting": {
+          "type": "boolean"
         }
       },
       "required": [

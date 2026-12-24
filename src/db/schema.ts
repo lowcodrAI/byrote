@@ -2,7 +2,7 @@
  * Raise it with any change to SCHEMA, ADDED_COLUMNS or IMMUTABILITY. A database already at this version is not
  * migrated on open, so a change made without raising it never reaches one.
  */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 // JSON is stored as text and time as epoch milliseconds so both dialects share one schema.
 export const SCHEMA = [
@@ -86,6 +86,11 @@ export const ADDED_COLUMNS: { table: string; column: string; type: string }[] = 
   { table: "br_runs", column: "actor", type: "TEXT" },
   { table: "br_runs", column: "fallback", type: "TEXT" },
   { table: "br_versions", column: "trace_ids", type: "TEXT" },
+  // The idempotency key a write left with, so a retry after a crash carries that one, whatever happened since.
+  { table: "br_steps", column: "sent_key", type: "TEXT" },
+  { table: "br_agent_calls", column: "sent_key", type: "TEXT" },
+  // The question a person answered about this call.
+  { table: "br_agent_calls", column: "approval_id", type: "TEXT" },
 ];
 
 /**

@@ -52,7 +52,7 @@ A missing effect means write. `actor` is there because different users can have 
 
 ### `tool.call`
 
-`{ tenant, actor?, run_id, step, tool, args, effect, idempotency_key }`. The key is the same for one tenant, run and step, every time.
+`{ tenant, actor?, run_id, step, tool, args, effect, idempotency_key }`. The key is the same for one tenant, run and step, every time. For a tool marked idempotent, a later step that makes the same write again, after a try that ended without an answer, carries the key of that try. So answer a key you have seen with the result it had.
 
 The platform runs the call with that tenant's or that user's own credentials: OAuth stays the platform's job. The reply is one of three:
 

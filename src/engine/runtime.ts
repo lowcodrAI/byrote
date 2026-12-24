@@ -9,7 +9,7 @@ import { authorize, type Permit, type PolicyContext } from "../policy.js";
 import { runSandboxed, StepFailure, Suspend, type BridgeCall } from "../sandbox/host.js";
 import { validate } from "../schema.js";
 import type { Store } from "../store.js";
-import type { Approval, Effect, Json, JsonSchema, PinnedTool, Run, Step, ToolDef, WorkflowVersion } from "../types.js";
+import type { Approval, Attempt, Effect, Json, JsonSchema, PinnedTool, Run, Step, ToolDef, WorkflowVersion } from "../types.js";
 import type { DurableEngine, DurableStep } from "./engine.js";
 
 const LEASE_MS = 15_000;
@@ -295,6 +295,7 @@ function isDeadLocalProcess(owner: string): boolean {
  * before the call leaves, the result right after. If we find an intent without a result,
  * the write may or may not have happened, and byrote never guesses: a tool that
  * honours the idempotency key is retried with the same key, anything else asks a person.
+ * The same goes for a write that failed and comes again: a tool can make its write and then fail.
  */
 class Journal {
   private seq = 0;
@@ -323,6 +324,40 @@ class Journal {
    */
   private repeatable(name: string): boolean {
     return this.pinned.get(name)?.idempotent === true && this.server.get(name)?.idempotent === true;
+  }
+
+  /**
+   * The first earlier try of this exact write, by the script or by an agent, that failed without anyone knowing that
+   * nothing was done, and that nobody has answered for since. Null: this write may go out. `madeOnce`: the run made it
+   * before that failure, so any failure counts, because nobody can tell which of the two is being made again.
+   */
+  private async failedBefore(name: string, args: Json, madeOnce = false): Promise<Attempt | null> {
+    const repeatable = this.repeatable(name);
+    let failed: Attempt | null = null;
+    for (const each of await this.deps.store.attempts(this.run.id, name, args)) {
+      const inFailedAgentStep = each.n !== null && each.stepFailed;
+      const answered = each.answer === "approved";
+      // A person who answered looked at the outside world, so the answer covers every try before it.
+      if (answered || (repeatable && each.status === "done")) failed = null;
+      // It settles an agent's call for good. A step is sent after it, and can then fail in its turn.
+      if (answered && each.n !== null && each.status === "error") continue;
+      const unknown = each.status === "error"
+        ? madeOnce || (!each.error?.notMade && (each.error?.code === "TOOL_ERROR" || each.error?.code === "TOOL_UNAVAILABLE" || each.answer === "rejected"))
+        : inFailedAgentStep;
+      if (unknown) failed ??= each;
+    }
+    return failed;
+  }
+
+  /** The key of a call that is nobody's second try. */
+  private ownKey(seq: number, n: number | null): string {
+    return sha256(`${this.deps.store.tenant}:${this.run.id}:${seq}${n === null ? "" : `:${n}`}`);
+  }
+
+  /** The same for every try of one write that may be repeated, so a server that made it the first time can tell. */
+  private async keyFor(name: string, args: Json, seq: number, n: number | null): Promise<string> {
+    const first = this.effectOf(name) === "write" && this.repeatable(name) ? await this.failedBefore(name, args) : null;
+    return first ? first.key ?? this.ownKey(first.seq, first.n) : this.ownKey(seq, n);
   }
 
   async handle(call: BridgeCall): Promise<Json> {
@@ -385,9 +420,8 @@ class Journal {
     if (found?.status === "waiting" || found?.status === "in_doubt") {
       if (approval?.status === "pending") return { parked: approval.id };
       if (approval?.status === "rejected") {
-        const inDoubt = found.status === "in_doubt";
         return this.fail(seq, found.status, {
-          code: inDoubt ? "TOOL_ERROR" : "APPROVAL_REJECTED",
+          code: "APPROVAL_REJECTED",
           message: `${call.name} was rejected by ${approval.decidedBy}${approval.note ? `: ${approval.note}` : ""}`,
         });
       }
@@ -413,16 +447,23 @@ class Journal {
       await store.openStep({ ...open, status: "error", error });
       return { failed: error };
     }
+    if (!found && effect === "write" && !this.repeatable(call.name)) {
+      const failed = await this.failedBefore(call.name, call.args);
+      if (failed) return this.park(seq, call, null, "in_doubt", `Did ${call.name} happen?`, { args: call.args, reason: `The script makes this write again. ${whyUnknown(failed)}` });
+    }
     if (decision.effect === "ask") {
       return this.park(seq, call, found?.status ?? null, "waiting", `${call.name}`, { reason: decision.reason, args: call.args });
     }
 
-    if (!found) await store.openStep({ ...open, status: "intent" });
-    else if (found.status !== "intent") await store.moveStep(this.run.id, seq, found.status, { status: "intent" });
+    // A write that may have left keeps the key it left with.
+    const idempotencyKey = found?.status === "intent" ? found.key ?? this.ownKey(seq, null) : await this.keyFor(call.name, call.args, seq, null);
+    const key = effect === "write" ? { key: idempotencyKey } : {};
+    if (!found) await store.openStep({ ...open, status: "intent", ...key });
+    else if (found.status !== "intent") await store.moveStep(this.run.id, seq, found.status, { status: "intent", ...key });
 
     let output: Json;
     try {
-      const options = { idempotencyKey: sha256(`${store.tenant}:${this.run.id}:${seq}`), context: { runId: this.run.id, step: seq, actor: this.run.actor } };
+      const options = { idempotencyKey, context: { runId: this.run.id, step: seq, actor: this.run.actor } };
       output = effect === "read"
         ? await this.readWithRetry(call, seq, () => transport.invoke(decision.permit, call.name, call.args, options))
         : await transport.invoke(decision.permit, call.name, call.args, options);
@@ -430,10 +471,12 @@ class Journal {
       if (error instanceof ToolFailure) {
         // The platform says the user's connection is gone: a known outcome the user can fix, then resume.
         const code = error.code === "auth" ? "TOOL_AUTH" : "TOOL_ERROR";
-        return this.fail(seq, "intent", { code, message: `${call.name}: ${error.message}`, ...(this.run.actor ? { details: { actor: this.run.actor } } : {}) });
+        return this.fail(seq, "intent", {
+          code, message: `${call.name}: ${error.message}`, ...(this.run.actor ? { details: { actor: this.run.actor } } : {}), ...vouched(error, effect),
+        });
       }
       if (effect === "read" || error instanceof ByroteError) {
-        return this.fail(seq, "intent", { code: "TOOL_UNAVAILABLE", message: `${call.name}: ${(error as Error).message}` });
+        return this.fail(seq, "intent", { code: "TOOL_UNAVAILABLE", message: `${call.name}: ${(error as Error).message}`, ...vouched(error, effect) });
       }
       // A write timed out or the connection dropped: the same doubt as a crash.
       if (this.repeatable(call.name)) return this.fail(seq, "intent", { code: answered(error) ? "TOOL_ERROR" : "TOOL_UNAVAILABLE", message: `${call.name}: ${(error as Error).message}` });
@@ -519,7 +562,20 @@ class Journal {
       // Once per run, however often the fallback is resumed: every fallback is a failure someone should look at.
       if (!found) await this.deps.store.recordFailure(this.run, failure.step ?? "script", failure);
       const steps = await this.deps.store.listSteps(this.run.id);
-      const finished = steps.filter((step) => step.kind === "tool" && step.status === "done" && step.effect === "write").map((step) => ({ sig: signature(step.name, step.input), output: step.output }));
+      const agentCalls = await this.deps.store.agentCallsBefore(this.run.id, seq);
+      const writes = steps.flatMap((step): Pick<Step, "sig" | "status" | "effect" | "output">[] => (step.kind === "tool"
+        ? [{ ...step, sig: signature(step.name, step.input) }]
+        : agentCalls.filter((each) => each.seq === step.seq))).filter((each) => each.effect === "write");
+      const last = new Map(writes.map((each) => [each.sig, each.status]));
+      const done = writes.filter((each) => each.status === "done");
+      const finished = done.map(({ sig, output }) => ({ sig, output }));
+      const madeOnce = new Set(done.filter((each) => last.get(each.sig) === "error").map((each) => each.sig));
+      const entry = (at: string, name: string, each: Pick<Step, "status" | "input" | "output" | "error">) =>
+        `#${at} ${name} ${each.status} input=${clip(each.input)}${each.output === null ? "" : ` output=${clip(each.output)}`}${each.error ? ` error=${each.error.code}: ${each.error.message}` : ""}`;
+      const journal = steps.flatMap((step) => [
+        entry(String(step.seq), `${step.kind} ${step.name}`, step),
+        ...agentCalls.filter((each) => each.seq === step.seq).map((each) => entry(`${each.seq}.${each.n}`, `tool ${each.tool}`, each)),
+      ]);
       return this.agentStep(seq, call, sig, found, {
         system: "You are finishing a run of an automated workflow. Its script stopped partway, and you take over from where it stopped. Use only the tools you are given. "
           + "Writes the script already made are listed in the journal as done: they happened, so do not make them again. Do what is left of the task, nothing else, then report what you did and the result.",
@@ -527,10 +583,10 @@ class Journal {
           `Task: ${this.bundle.envelope.description ?? this.bundle.envelope.name}`,
           `Input:\n${clip(this.run.input)}`,
           `The script, for reference:\n${this.bundle.source}`,
-          `Journal of the script's calls so far:\n${steps.map((step) => `#${step.seq} ${step.kind} ${step.name} ${step.status} input=${clip(step.input)}${step.output === null ? "" : ` output=${clip(step.output)}`}${step.error ? ` error=${step.error.code}: ${step.error.message}` : ""}`).join("\n") || "(none)"}`,
+          `Journal of the script's calls so far:\n${journal.join("\n") || "(none)"}`,
           `Why the script stopped: ${failure.code}: ${failure.message}${failure.details === undefined ? "" : `\n${clip(failure.details as Json)}`}`,
         ].join("\n\n"),
-        finished,
+        finished, madeOnce,
       });
     });
     return { outcome, seq };
@@ -545,10 +601,14 @@ class Journal {
       if (approval?.status === "pending") return { parked: approval.id };
       if (approval?.status === "rejected") return this.fail(seq, "in_doubt", { code: "AGENT_ERROR", message: `${call.name} was stopped by ${approval.decidedBy}${approval.note ? `: ${approval.note}` : ""}` });
       const answer = (approval?.response ?? {}) as { alreadyDone?: boolean; output?: Json };
-      for (const open of (await store.agentCalls(run, seq)).filter((each) => each.status === "intent")) {
+      // The answer is about the write in the question. Another one still open gets a question of its own, below.
+      const asked = (approval?.details ?? {}) as { tool?: string; args?: Json };
+      const askedSig = signature(asked.tool ?? "", asked.args ?? null);
+      const open = (await store.agentCalls(run, seq)).find((each) => each.status === "intent" && each.sig === askedSig);
+      if (open) {
         await store.settleAgentCall(run, seq, open.n, answer.alreadyDone
           ? { status: "done", output: answer.output ?? null }
-          : { status: "error", error: { code: "TOOL_ERROR", message: `${approval?.decidedBy ?? "a person"} checked: it did not happen` } });
+          : { status: "error", error: { code: "TOOL_ERROR", message: `${approval?.decidedBy ?? "a person"} checked: it did not happen` } }, approval?.id);
       }
       await store.moveStep(run, seq, "in_doubt", { status: "intent" });
     }
@@ -559,11 +619,11 @@ class Journal {
       if (open.effect === "read") {
         await store.settleAgentCall(run, seq, open.n, { status: "error", error: { code: "TOOL_UNAVAILABLE", message: "interrupted" } });
       } else if (this.repeatable(open.tool)) {
-        const retried = await this.agentInvoke(seq, open.n, open.tool, open.input, "write");
+        const retried = await this.agentInvoke(seq, open.n, open.tool, open.input, "write", open.key ?? this.ownKey(seq, open.n));
         if ("stop" in retried) return this.stopAgent(seq, call, retried.stop);
       } else {
         return this.park(seq, call, "intent", "in_doubt", `Did ${open.tool} happen?`, {
-          reason: `An agent sent this write, and the process stopped before its result was recorded. Say whether it happened; the agent then goes on.`,
+          reason: `An agent was making this write when its step stopped, and no result was recorded. Say whether it happened; the agent then goes on.`,
           tool: open.tool, args: open.input,
         }, sig);
       }
@@ -574,49 +634,89 @@ class Journal {
     let next = calls.reduce((most, each) => Math.max(most, each.n + 1), 0);
     const stop = new AbortController();
     let stopped: AgentStop | null = null;
+    /** By signature, the write of this kind the agent has no answer to yet: whether it was made. */
+    const underWay = new Map<string, Promise<boolean>>();
+    /** Writes a person said to send, and that have not been sent since. Each yes is good for one. */
+    const sendable = new Set([...new Map(calls.map((each) => [each.sig, each])).values()].filter((each) => each.status === "error" && each.approvalId).map((each) => each.sig));
+    const allAnswered = async () => {
+      while (underWay.size) await Promise.all(underWay.values());
+    };
+    const make = async (name: string, args: Json, effect: Effect, callSig: string, before?: Promise<boolean>): Promise<Json> => {
+      const overlaps = await before;
+      if (stopped) throw new Error("the step has stopped");
+      const madeOnce = plan.madeOnce?.has(callSig) ?? false;
+      // Made once, then failed: this call may mean either of the two, so the journal cannot answer for it yet.
+      let failed = madeOnce ? await this.failedBefore(name, args, true) : null;
+      const released = sendable.delete(callSig);
+      // A write that already happened, in this step or earlier in the run, is answered from the journal.
+      const done = effect === "write" && !failed && !released ? reuse.findIndex((each) => each.sig === callSig) : -1;
+      if (done >= 0) return reuse.splice(done, 1)[0]!.output;
+      const n = next++;
+      const decision = authorize({ tool: name, args, effect }, this.policy);
+      if (decision.effect !== "allow") {
+        const why = decision.effect === "ask" ? "needs a person's approval, which an agent step cannot wait for" : "is denied";
+        await store.openAgentCall({ runId: run, seq, n, tool: name, sig: callSig, effect, input: args, status: "error", error: { code: "POLICY_DENIED", message: `${name} ${why}: ${decision.reason}` } });
+        throw new Error(`${name} ${why} (${decision.reason}). Do not retry it; report it instead.`);
+      }
+      let doubt = "";
+      if (effect === "write" && !this.repeatable(name)) {
+        failed ??= await this.failedBefore(name, args);
+        if (failed) doubt = whyUnknown(failed, madeOnce);
+        else if (overlaps) doubt = "It had not waited for the answer to the first one, which was made.";
+      }
+      const key = effect === "write" ? await this.keyFor(name, args, seq, n) : this.ownKey(seq, n);
+      if (stopped) throw new Error("the step has stopped");
+      await store.openAgentCall({ runId: run, seq, n, tool: name, sig: callSig, effect, input: args, ...(effect === "write" && !doubt ? { key } : {}) });
+      const answer = doubt
+        ? { stop: { doubt: { tool: name, args, reason: `An agent makes this write again. ${doubt}` } } }
+        : await this.agentInvoke(seq, n, name, args, effect, key, decision.permit);
+      if ("stop" in answer) {
+        stopped ??= answer.stop;
+        stop.abort();
+        throw new Error("the step has stopped");
+      }
+      if ("error" in answer) throw answer.error;
+      return answer.ok;
+    };
     const provider = await this.deps.llm.agent();
     const tools = transport.tools().filter((tool) => this.pinned.has(tool.name));
     try {
       const result = await provider.runAgent({
         system: plan.system, task: plan.task, tools, signal: stop.signal,
         ...(plan.schema ? { schema: plan.schema } : {}),
-        call: async (name, args) => {
-          if (stopped) throw new Error("the step has stopped");
+        call: (name, args, gone) => {
           const effect = this.effectOf(name);
           const callSig = signature(name, args);
-          // A write that already happened, in this step or earlier in the run, is answered from the journal.
-          const done = effect === "write" ? reuse.findIndex((each) => each.sig === callSig) : -1;
-          if (done >= 0) return reuse.splice(done, 1)[0]!.output;
-          const n = next++;
-          const decision = authorize({ tool: name, args, effect }, this.policy);
-          if (decision.effect !== "allow") {
-            const why = decision.effect === "ask" ? "needs a person's approval, which an agent step cannot wait for" : "is denied";
-            await store.openAgentCall({ runId: run, seq, n, tool: name, sig: callSig, effect, input: args, status: "error", error: { code: "POLICY_DENIED", message: `${name} ${why}: ${decision.reason}` } });
-            throw new Error(`${name} ${why} (${decision.reason}). Do not retry it; report it instead.`);
-          }
-          await store.openAgentCall({ runId: run, seq, n, tool: name, sig: callSig, effect, input: args });
-          const answer = await this.agentInvoke(seq, n, name, args, effect, decision.permit);
-          if ("stop" in answer) {
-            stopped = answer.stop;
-            stop.abort();
-            throw new Error("the step has stopped");
-          }
-          if ("error" in answer) throw answer.error;
-          return answer.ok;
+          if (effect === "read") return make(name, args, effect, callSig);
+          const mine = make(name, args, effect, callSig, underWay.get(callSig)).then((output) => {
+            // The agent gave up before it had this answer. It gets it when it makes the write again.
+            if (gone?.aborted) reuse.push({ sig: callSig, output });
+            return output;
+          });
+          const ended = mine.then(() => true, () => false);
+          underWay.set(callSig, ended);
+          const over = ended.then(() => void (underWay.get(callSig) === ended && underWay.delete(callSig)));
+          // The agent has its answer only once the write is no longer under way: one it makes next did wait for it.
+          return over.then(() => mine);
         },
       });
+      await allAnswered();
+      // An agent can still finish its sentence after a write was left in doubt. That does not settle the write.
+      if (stopped) throw new Error("the step has stopped");
       const usage = { inputTokens: totalInput(result.usage), outputTokens: result.usage.outputTokens, costUsd: result.costUsd };
       const output = plan.schema ? result.json : result.text;
       await store.moveStep(run, seq, "intent", { status: "done", output, usage });
       return { ok: output };
     } catch (error) {
+      // What is on its way may still arrive: a person asked about it now would look too early.
+      await allAnswered();
       if (stopped) return this.stopAgent(seq, call, stopped);
       return this.fail(seq, "intent", { code: "AGENT_ERROR", message: (error as Error).message });
     }
   }
 
   /** One of the agent's calls, journaled: the intent is on disk already, the result goes right after. */
-  private async agentInvoke(seq: number, n: number, name: string, args: Json, effect: Effect, permit?: Permit): Promise<{ ok: Json } | { error: Error } | { stop: AgentStop }> {
+  private async agentInvoke(seq: number, n: number, name: string, args: Json, effect: Effect, idempotencyKey: string, permit?: Permit): Promise<{ ok: Json } | { error: Error } | { stop: AgentStop }> {
     const { store, transport } = this.deps;
     const run = this.run.id;
     let granted = permit;
@@ -631,31 +731,31 @@ class Journal {
     }
     try {
       const output = await transport.invoke(granted, name, args, {
-        idempotencyKey: sha256(`${store.tenant}:${run}:${seq}:${n}`), context: { runId: run, step: seq, actor: this.run.actor },
+        idempotencyKey, context: { runId: run, step: seq, actor: this.run.actor },
       });
       await store.settleAgentCall(run, seq, n, { status: "done", output });
       return { ok: output };
     } catch (error) {
       if (error instanceof ToolFailure) {
         const auth = error.code === "auth";
-        await store.settleAgentCall(run, seq, n, { status: "error", error: { code: auth ? "TOOL_AUTH" : "TOOL_ERROR", message: error.message } });
+        await store.settleAgentCall(run, seq, n, { status: "error", error: { code: auth ? "TOOL_AUTH" : "TOOL_ERROR", message: error.message, ...vouched(error, effect) } });
         // The user's connection is gone: no agent can fix that, so the run stops for the user to reconnect.
         if (auth) return { stop: { failed: { code: "TOOL_AUTH", message: `${name}: ${error.message}`, ...(this.run.actor ? { details: { actor: this.run.actor } } : {}) } } };
         return { error };
       }
       if (effect === "read" || error instanceof ByroteError || this.repeatable(name)) {
-        await store.settleAgentCall(run, seq, n, { status: "error", error: { code: answered(error) ? "TOOL_ERROR" : "TOOL_UNAVAILABLE", message: (error as Error).message } });
+        await store.settleAgentCall(run, seq, n, { status: "error", error: { code: answered(error) ? "TOOL_ERROR" : "TOOL_UNAVAILABLE", message: (error as Error).message, ...vouched(error, effect) } });
         return { error: error as Error };
       }
       // A write with no answer: its intent stays, and a person says whether it happened before anything else is sent.
-      return { stop: { doubt: { tool: name, args, reason: unanswered(error as Error) } } };
+      return { stop: { doubt: { tool: name, args, reason: `An agent sent this write, but ${unanswered(error as Error)}.` } } };
     }
   }
 
   private stopAgent(seq: number, call: BridgeCall, stop: AgentStop): Promise<Outcome> {
     if ("failed" in stop) return this.fail(seq, "intent", stop.failed);
     return this.park(seq, call, "intent", "in_doubt", `Did ${stop.doubt.tool} happen?`, {
-      reason: `An agent sent this write, but ${stop.doubt.reason}. Say whether it happened; the agent then goes on.`,
+      reason: `${stop.doubt.reason} Say whether it happened; the agent then goes on.`,
       tool: stop.doubt.tool, args: stop.doubt.args,
     }, signature(`${call.kind}:${call.name}`, call.args));
   }
@@ -700,6 +800,8 @@ interface AgentPlan {
   schema?: JsonSchema;
   /** Writes made earlier in the run: a call with the same tool and arguments is answered with this output. */
   finished?: { sig: string; output: Json }[];
+  /** Writes made earlier in the run whose last try failed: the agent's call may be either of the two. */
+  madeOnce?: Set<string>;
 }
 
 /** Why an agent step stopped before the agent was done: a lost connection, or a write nobody knows happened. */
@@ -710,6 +812,20 @@ const answered = (error: unknown): boolean => error instanceof ToolAsks || error
 
 /** Why nobody knows what became of a write, in the words a person reads before saying whether it happened. */
 const unanswered = (error: Error): string => (answered(error) ? error.message : `no answer came back (${error.message})`);
+
+/** Who knows that a failed write was not made: byrote refused to send it, or its source says that a failed call has no effect. */
+const vouched = (error: unknown, effect: Effect): Pick<SerializedError, "notMade"> =>
+  effect === "read" ? {} : error instanceof ByroteError ? { notMade: "byrote" } : error instanceof ToolFailure && error.notMade ? { notMade: "source" } : {};
+
+/** Why an earlier try leaves a write in doubt, in the words a person reads before saying whether it happened. */
+function whyUnknown(earlier: Attempt, madeOnce = false): string {
+  if (earlier.status === "done") return "It was made earlier in this run, by an agent whose step then failed.";
+  if (earlier.status !== "error") return "It was sent earlier in this run, by an agent whose step then failed, and nobody said whether it happened.";
+  const message = earlier.error?.message ?? "";
+  const failure = message.length > 300 ? `${message.slice(0, 300)}…` : message;
+  if (madeOnce) return `It was made once earlier in this run, and failed the next time (${failure}).`;
+  return `It was sent earlier in this run and failed (${failure}). A tool can make its write and then fail.`;
+}
 
 /** A journal entry, short enough for a prompt. */
 const clip = (value: Json | undefined): string => {

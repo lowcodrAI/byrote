@@ -6,6 +6,7 @@ import { sign, signHook } from "../src/triggers/webhook.js";
 import type { Json } from "../src/types.js";
 import { DATABASES } from "./helpers.js";
 import { onboard, rig, runToEnd, SECRET, unique } from "./platform-rig.js";
+import { CONTACTS_TO_SHEET } from "./sim-platform.js";
 
 describe.each(DATABASES)("one server, many tenants, on %s", (database) => {
   it("keeps each tenant's ids out of the other's reach, as 404s", async () => {
@@ -82,6 +83,24 @@ describe.each(DATABASES)("one server, many tenants, on %s", (database) => {
     expect(r.sim.tenant(t).rows).toHaveLength(2);
     const appends = r.sim.calls.filter((call) => call.tool === "sheet.append");
     expect(appends[0]!.delivery).toBe(appends[1]!.delivery);
+  });
+
+  it("lets a script make a write again when the platform says that it had no effect, and asks nobody", async () => {
+    const r = await rig(database);
+    const t = `acme-${unique()}`;
+    await onboard(r, t, "contacts-to-sheet", CONTACTS_TO_SHEET.replace(/await tools\.sheet\.append\((.*?)\);/, "await tools.sheet.append($1).catch(() => tools.sheet.append($1));"));
+    let full = true;
+    r.sim.intercept = (call) => {
+      if (call.tool !== "sheet.append" || !full) return undefined;
+      full = false;
+      return { error: { message: "the sheet is full" } };
+    };
+    const run = await runToEnd(r, t, {});
+    expect(run).toMatchObject({ status: "completed", output: { rows: 2 } });
+    expect(r.sim.tenant(t).rows).toHaveLength(2);
+    expect(r.sim.calls.filter((call) => call.tool === "sheet.append")).toHaveLength(3);
+    const { steps } = (await r.api("GET", `/v1/tenants/${t}/runs/${run.id}/timeline`)).body;
+    expect(steps[1].error).toMatchObject({ code: "TOOL_ERROR", notMade: "source" });
   });
 
   it("runs llm() and agent() on the platform's model through llm.complete, and the agent's calls through the journal", async () => {

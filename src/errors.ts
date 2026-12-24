@@ -45,6 +45,8 @@ export interface SerializedError {
   message: string;
   step?: string;
   details?: unknown;
+  /** Who knows that a failed write was not made: byrote, which never sent it, or the tool's source, by contract. Missing: nobody. */
+  notMade?: "byrote" | "source";
 }
 
 export function serializeError(error: unknown): SerializedError {

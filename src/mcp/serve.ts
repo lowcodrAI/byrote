@@ -8,7 +8,8 @@ import { serveStdio as serveProcess } from "@modelcontextprotocol/server/stdio";
 import type { Json, JsonSchema, ToolDef } from "../types.js";
 import { VERSION } from "../version.js";
 
-export type CallHandler = (tool: string, args: Json) => Promise<Json>;
+/** `gone` aborts when the client stopped waiting for this call's answer. */
+export type CallHandler = (tool: string, args: Json, gone?: AbortSignal) => Promise<Json>;
 
 /** Tool names cannot contain dots in every client, so `stripe.list` is exposed as `stripe__list`. */
 export const exposedName = (tool: ToolDef): string => `${tool.server}__${tool.tool}`;
@@ -23,22 +24,44 @@ export interface McpTool {
 /** What an MCP client sees. The list is asked for each time, because it can change. */
 export interface Toolset {
   list(): Promise<McpTool[]>;
-  call(name: string, args: Json): Promise<Json>;
+  call(name: string, args: Json, gone?: AbortSignal): Promise<Json>;
 }
 
 const relay = (tools: ToolDef[], handler: CallHandler): Toolset => {
   const byName = new Map(tools.map((tool) => [exposedName(tool), tool]));
   return {
     list: async () => tools.map((tool) => ({ name: exposedName(tool), description: tool.description ?? "", inputSchema: tool.inputSchema, readOnly: tool.effect === "read" })),
-    async call(name, args) {
+    async call(name, args, gone) {
       const tool = byName.get(name);
       if (!tool) throw new Error(`unknown tool ${name}`);
-      return handler(tool.name, args);
+      return handler(tool.name, args, gone);
     },
   };
 };
 
-function buildServer(toolset: Toolset, instructions?: string): Server {
+/**
+ * Calls whose client may give up on them. Over HTTP each request gets a server of its own, so the one that is told
+ * "I no longer wait for call 7" is not the one that runs call 7.
+ */
+class Waiting {
+  private readonly calls = new Map<string | number, Set<AbortController>>();
+
+  /** `end` once the answer is ready. */
+  begin(id: string | number): { gone: AbortSignal; end(): void } {
+    const call = new AbortController();
+    const same = this.calls.get(id) ?? new Set();
+    this.calls.set(id, same.add(call));
+    return { gone: call.signal, end: () => void (same.delete(call) && same.size === 0 && this.calls.delete(id)) };
+  }
+
+  /** Two clients may use one number. Nobody can tell which of them gave up, so then nobody did. */
+  giveUp(id: string | number): void {
+    const same = this.calls.get(id);
+    if (same?.size === 1) for (const call of same) call.abort();
+  }
+}
+
+function buildServer(toolset: Toolset, instructions?: string, waiting?: Waiting): Server {
   const server = new Server({ name: "byrote", version: VERSION }, { capabilities: { tools: {} }, ...(instructions ? { instructions } : {}) });
   server.setRequestHandler("tools/list", async () => ({
     tools: (await toolset.list()).map((tool) => ({
@@ -48,14 +71,23 @@ function buildServer(toolset: Toolset, instructions?: string): Server {
       annotations: { readOnlyHint: tool.readOnly },
     })),
   }));
-  server.setRequestHandler("tools/call", async (request) => {
+  server.setRequestHandler("tools/call", async (request, ctx) => {
+    const call = waiting?.begin(ctx.mcpReq.id);
     try {
-      const output = await toolset.call(request.params.name, (request.params.arguments ?? {}) as Json);
+      const gone = call ? AbortSignal.any([call.gone, ctx.mcpReq.signal]) : ctx.mcpReq.signal;
+      const output = await toolset.call(request.params.name, (request.params.arguments ?? {}) as Json, gone);
       return { content: [{ type: "text", text: typeof output === "string" ? output : JSON.stringify(output) }] };
     } catch (error) {
       return { isError: true, content: [{ type: "text", text: (error as Error).message }] };
+    } finally {
+      call?.end();
     }
   });
+  if (waiting) {
+    server.setNotificationHandler("notifications/cancelled", ({ params }) => {
+      if (params.requestId !== undefined) waiting.giveUp(params.requestId);
+    });
+  }
   return server;
 }
 
@@ -77,7 +109,8 @@ export async function serveToolset(toolset: Toolset, instructions?: string): Pro
 export async function serveHttp(tools: ToolDef[], handler: CallHandler): Promise<{ url: string; token: string; close(): Promise<void> }> {
   const token = randomBytes(24).toString("base64url");
   const expected = Buffer.from(`Bearer ${token}`);
-  const mcp = createMcpHandler(() => buildServer(relay(tools, handler)));
+  const waiting = new Waiting();
+  const mcp = createMcpHandler(() => buildServer(relay(tools, handler), undefined, waiting));
   const http = createServer((req, res) => {
     void (async () => {
       const given = Buffer.from(req.headers.authorization ?? "");

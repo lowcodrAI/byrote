@@ -16,11 +16,12 @@ import type { Effect, Json, JsonSchema, ToolDef } from "../types.js";
 import { VERSION } from "../version.js";
 
 /**
- * The tool said no, and nothing happened. The outcome is known, so a script may handle it.
- * `code` comes from the platform: "auth" ends the run with TOOL_AUTH, so the user can reconnect and resume.
+ * The tool said no, so a script may handle it. `code` comes from the platform: "auth" ends the run with TOOL_AUTH, so
+ * the user can reconnect and resume. `notMade` is for a source whose contract says that a failed call had no effect.
+ * MCP has no such rule: a tool can make its write and then fail, so the same write is not made again without asking.
  */
 export class ToolFailure extends Error {
-  constructor(message: string, readonly code?: string) {
+  constructor(message: string, readonly code?: string, readonly notMade = false) {
     super(message);
   }
 }
@@ -55,6 +56,7 @@ export interface CallContext {
  */
 export interface ToolTransport {
   tools(): ToolDef[];
+  /** Has to settle: give each call a timeout. An agent step waits for its writes, and a call that never ends holds the run. */
   invoke(permit: Permit, tool: string, args: Json, options?: { idempotencyKey?: string; timeoutMs?: number; context?: CallContext }): Promise<Json>;
   close(): Promise<void>;
 }
@@ -447,7 +449,7 @@ export async function callbackTools(options: { callback: Callback; tenant: strin
           await new Promise((resolve) => setTimeout(resolve, Math.min(Math.max(body.error!.retry_after_s ?? 1, 0), 300) * 1000));
           continue;
         }
-        throw new ToolFailure(body.error.message ?? "the platform reported an error", body.error.code);
+        throw new ToolFailure(body.error.message ?? "the platform reported an error", body.error.code, true);
       }
       // Anything else leaves the outcome unknown: the runtime treats it like a dropped connection.
       throw new Error(`the platform answered tool.call with ${reply.status}`);

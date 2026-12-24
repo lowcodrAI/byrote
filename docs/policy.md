@@ -48,7 +48,9 @@ If a process dies after sending a write and before saving the answer, byrote ask
 { "idempotent": ["payments.create_transfer"] }
 ```
 
-The key is sent as `_meta["byrote/idempotencyKey"]`. It is the same for every retry of a step. Only list a tool whose server really uses it.
+The key is sent as `_meta["byrote/idempotencyKey"]`. It is the same for every retry of a step, and for a later step that makes the same write again because the first try failed. Only list a tool whose server really uses it. One that keeps a failure under its key answers the second try with that failure.
+
+The same list decides what happens when a script or an agent makes a write again after it failed. A listed tool is called again. For any other, a person is asked first, because a tool can make its write and then fail.
 
 A recording does not decide this either. A write is retried only when the recording and the server you run against both call it idempotent: the server through `idempotentHint`, or you through this list. A recording file that says so by itself changes nothing, and a person is asked.
 

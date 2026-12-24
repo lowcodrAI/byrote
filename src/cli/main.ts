@@ -738,7 +738,8 @@ function showRun(run: Run): void {
 
 function showApproval(approval: Approval): void {
   say(`${ink.accent("?")} ${ink.bold(approval.title)}  ${ink.dim(`${approval.kind.replace("_", " ")} · ${approval.workflow} v${approval.version}`)}`);
-  if (approval.kind !== "version") say(`    ${ink.dim(short(approval.details, 200))}`);
+  // A question about a write holds the write and why it is asked about: a person needs both to answer it.
+  if (approval.kind !== "version") say(`    ${ink.dim(short(approval.details, approval.kind === "in_doubt" ? 600 : 200))}`);
   say(`    byrote approve ${approval.id}${approval.kind === "in_doubt" ? ink.dim("   send it again (or --already-done)") : ""}`);
 }
 

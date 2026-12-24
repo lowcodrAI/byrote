@@ -194,13 +194,16 @@ export class Worker {
    * given the time of its slot, and a week of them at once is what nobody asked for.
    */
   private async catchUp(workflow: string, trigger: Extract<Trigger, { type: "cron" }>, job: Cron): Promise<void> {
+    const began = Date.now();
     const since = await this.deps.store.watchedUntil(workflow, identity(trigger));
     // A slot marks its time on this row. One that found no row would be owed again once retention has deleted its run, so
-    // a new schedule is stored before the clock is read: a slot after that marks it, and one before is covered by `now`.
-    if (since === null) await this.deps.store.watch(workflow, identity(trigger), Date.now());
+    // a new schedule is stored before the clock is read again, and a slot after that marks it.
+    if (since === null) await this.deps.store.watch(workflow, identity(trigger), began);
     const now = Date.now();
     const slot = lastSlot(job, now);
-    const missed = trigger.catchUp !== false && since !== null && slot !== null && slot > since;
+    // A new schedule owes what fell while it was being stored. The timer fired that too, maybe before there was a row:
+    // fired again here, it leaves its mark, or stays owed if it could not be started.
+    const missed = trigger.catchUp !== false && slot !== null && slot > (since ?? began);
     // Not started, so still owed: the next start tries again.
     if (missed && !(await this.fireSlot(workflow, trigger, slot))) return;
     await this.deps.store.watch(workflow, identity(trigger), now);

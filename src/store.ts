@@ -508,6 +508,31 @@ export class Store {
 
   // ── triggers & retention ──────────────────────────────────────────────────
 
+  /**
+   * Until when this trigger was watched for this workflow, or null when it was not the one it had. Kept beside the
+   * seen items: what a trigger has seen of the clock is its last moment, not each one.
+   */
+  async watchedUntil(workflow: string, trigger: string): Promise<number | null> {
+    const [row] = await this.db.query(`SELECT seen_at FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3`, [this.tenant, workflow, `armed:${trigger}`]);
+    return row ? Number(row.seen_at) : null;
+  }
+
+  /**
+   * The trigger a workflow has now. The one before it is forgotten: set again after a pause, it owes nothing for the
+   * time between. Retention leaves the row alone, for a yearly schedule outlives a month of it.
+   */
+  async watch(workflow: string, trigger: string, until: number): Promise<void> {
+    const key = `armed:${trigger}`;
+    await this.db.tx(async (sql) => {
+      await sql.exec(`DELETE FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key LIKE 'armed:%' AND item_key <> $3`, [this.tenant, workflow, key]);
+      await sql.exec(
+        `INSERT INTO br_trigger_seen (tenant_id, workflow, item_key, seen_at) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (tenant_id, workflow, item_key) DO UPDATE SET seen_at = excluded.seen_at WHERE br_trigger_seen.seen_at < excluded.seen_at`,
+        [this.tenant, workflow, key, until],
+      );
+    });
+  }
+
   async hasSeen(workflow: string, key: string): Promise<boolean> {
     return (await this.db.query(`SELECT 1 AS yes FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3`, [this.tenant, workflow, key])).length > 0;
   }
@@ -519,28 +544,6 @@ export class Store {
        ON CONFLICT (tenant_id, workflow, item_key) DO UPDATE SET seen_at = excluded.seen_at`,
       [this.tenant, workflow, key, Date.now()],
     );
-  }
-
-  /**
-   * Until when this trigger was watched for this workflow, or null when it was not the one it had. Kept beside the
-   * seen items: what a trigger has seen of the clock is its last moment, not each one.
-   */
-  async watchedUntil(workflow: string, trigger: string): Promise<number | null> {
-    const [row] = await this.db.query(`SELECT seen_at FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key = $3`, [this.tenant, workflow, `armed:${trigger}`]);
-    return row ? Number(row.seen_at) : null;
-  }
-
-  /** The trigger a workflow has now. The one before it is forgotten: set again after a pause, it owes nothing for the time between. */
-  async watch(workflow: string, trigger: string, until: number): Promise<void> {
-    const key = `armed:${trigger}`;
-    await this.db.tx(async (sql) => {
-      await sql.exec(`DELETE FROM br_trigger_seen WHERE tenant_id = $1 AND workflow = $2 AND item_key LIKE 'armed:%' AND item_key <> $3`, [this.tenant, workflow, key]);
-      await sql.exec(
-        `INSERT INTO br_trigger_seen (tenant_id, workflow, item_key, seen_at) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (tenant_id, workflow, item_key) DO UPDATE SET seen_at = excluded.seen_at WHERE br_trigger_seen.seen_at < excluded.seen_at`,
-        [this.tenant, workflow, key, until],
-      );
-    });
   }
 
   /**
@@ -558,8 +561,8 @@ export class Store {
 
   /**
    * Deletes finished runs, their journal and decided run approvals, and traces no version
-   * refers to. Versions, verifications and version approvals are the audit trail: kept. So is what a poll has
-   * seen, see `forgetSeen`, and when a schedule was last watched: a yearly one outlives a month of retention.
+   * refers to. Versions, verifications and version approvals are the audit trail: kept. So is what a poll has seen:
+   * see `forgetSeen`.
    */
   async prune(olderThanDays: number): Promise<{ runs: number; steps: number; traces: number }> {
     const cutoff = Date.now() - olderThanDays * 86_400_000;

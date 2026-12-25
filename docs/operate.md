@@ -6,7 +6,7 @@
 BYROTE_DATABASE_URL=postgres://… npx byrote serve --port 8321
 ```
 
-It fires cron, webhook and poll triggers, continues runs whose process died, applies retention, and answers `GET /healthz`. Several workers can share one Postgres: each trigger starts one run. A cron time that passed while none of them was running is [run once at the next start](./workflows#a-cron-time-that-was-missed). A process starting on a database whose schema is current only reads it, so it never blocks the workers already running. After an upgrade, the first process to start migrates the schema and the others wait for it.
+It fires cron, webhook and poll triggers, continues runs whose process died, applies retention, and answers `GET /healthz`. Several workers can share one Postgres: each trigger starts one run. A cron time that passed while none of them was running is [run once at the next start](./workflows#a-cron-time-that-was-missed). A process starting on a database whose schema is current only reads it, so it never blocks the workers already running. For an upgrade, stop every process of the old version before the first new one starts: an old one that still runs keeps its old behaviour on the same database, and nothing stops it. The first new process then migrates the schema, and the others wait for it.
 
 On Postgres byrote runs on DBOS Transact. Without a URL it uses a SQLite file in `.byrote/`, which is fine for one machine.
 

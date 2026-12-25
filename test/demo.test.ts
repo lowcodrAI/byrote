@@ -34,6 +34,25 @@ it("payouts-to-sheet writes yesterday's payouts, flagged, and prints a measured 
   expect(stdout).toMatch(/compiled run: \d+ ms, \$0\.00/);
 });
 
+it("runs --json lists the same runs as the table and respects the workflow filter", () => {
+  const { dir } = demo("payouts-to-sheet");
+  const runs = (...args: string[]) => {
+    const result = spawnSync(process.execPath, [bin, "runs", ...args], {
+      cwd: dir, env: { FORCE_COLOR: "1" }, encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout;
+  };
+  const rows = JSON.parse(runs("--json"));
+  expect(rows).toEqual([{
+    id: expect.any(String), workflow: "payouts-to-sheet", version: 1, status: "completed",
+    trigger: expect.any(String), activeMs: expect.any(Number), createdAt: expect.any(Number),
+  }]);
+  expect(runs()).toContain(rows[0].id);
+  expect(JSON.parse(runs("payouts-to-sheet", "--json"))).toEqual(rows);
+  expect(JSON.parse(runs("other", "--json"))).toEqual([]);
+});
+
 it("receipt --markdown prints the same figures in a table, with the notes below", () => {
   const { dir, stdout } = demo("payouts-to-sheet");
   const receipt = (...flags: string[]) => spawnSync(process.execPath, [bin, "receipt", "payouts-to-sheet", ...flags], {

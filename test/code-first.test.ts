@@ -31,6 +31,23 @@ describe.each(DATABASES)("code-first recording, on %s", (database) => {
     bench = null;
   });
 
+  it("keeps the secrets it read out of the recording, its last line included, and out of the reason it failed", async () => {
+    const password = "hunter2-not-real";
+    const items = [{ id: "a", cents: 1200, password, note: `it is ${password}` }];
+    bench = await open({ database, provider: stubProvider([{ source: SOURCE.replace("rows: items.length", "rows: items.length, first: items[0]"), done: true }]) });
+    bench.world.items = items;
+    const { recording } = await bench.project.recordCode({ name: "sync", task: "Copy the items", confirm: async () => true, confirmWrites: async () => true });
+    expect(recording.trace.finalText).toBe('{"rows":1,"first":{"id":"a","cents":1200,"password":"[redacted A]","note":"it is [redacted A]"}}');
+    expect(JSON.stringify(recording.trace)).not.toContain(password);
+    await bench.project.close();
+
+    bench = await open({ database, provider: stubProvider([{ source: SOURCE.replace("return {", 'throw new Error("no, " + (items[0] as any).password);\n  return {'), done: true }]) });
+    bench.world.items = [{ id: "a", cents: 1200, password: "hunter2" }];
+    const reason = await bench.project.recordCode({ name: "sync", task: "Copy the items", maxTries: 2, confirm: async () => true, confirmWrites: async () => true }).then(() => "", (error: Error) => error.message);
+    expect(reason).toContain("no, [redacted]");
+    expect(reason).not.toContain("hunter2");
+  });
+
   it("runs each module with live reads and held writes, sends the writes once on a yes, and verifies the module", async () => {
     const provider = stubProvider([{ source: LOOK, done: false }, { source: SOURCE, done: false }, done]);
     bench = await open({ database, provider });

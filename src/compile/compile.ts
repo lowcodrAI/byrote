@@ -1,11 +1,11 @@
-import { canonical, redact } from "../canonical.js";
+import { canonical, MARK } from "../canonical.js";
 import type { Config } from "../config.js";
 import { schemaHash } from "../engine/runtime.js";
 import { ByroteError } from "../errors.js";
 import { addCost, addUsage, ZERO_USAGE, type LlmProvider } from "../llm/provider.js";
 import { inferSchema, validate } from "../schema.js";
 import type { Store } from "../store.js";
-import type { Envelope, Json, JsonSchema, PinnedTool, Trace, Trigger, Usage, VerificationReport, WorkflowVersion } from "../types.js";
+import type { Envelope, JsonSchema, PinnedTool, Trace, Trigger, Usage, VerificationReport, WorkflowVersion } from "../types.js";
 import { CONTEXT_TYPES, toolTypes } from "./bundle.js";
 import { buildIsolated } from "./isolated.js";
 
@@ -159,6 +159,12 @@ Rules:
 - Intl, toLocaleString, localeCompare, fetch, timers and process do not exist. Use Math.round for money, and compare strings with < and >.
 - Write it for the person who will review it: small named helpers, a short comment only where the rule is not obvious.`;
 
+/** Said only when a recording has a mark, so the prompt of every other task stays as it was measured. */
+const SECRETS = `
+
+# Secrets
+\`[redacted A]\` stands where a recording had a secret. In one recording the same letter is the same secret, and another letter another one. Take a secret from the field of the tool output that has its letter. Never write a mark in the module: it is not the secret, and a call that sends one is refused.`;
+
 export function compilePrompt(given: Trace | Trace[], declarations: string, feedback = ""): string {
   const traces = Array.isArray(given) ? given : [given];
   const trace = traces[0]!;
@@ -170,7 +176,7 @@ export function compilePrompt(given: Trace | Trace[], declarations: string, feed
   const types = `# Types available to the module
 \`\`\`ts
 ${CONTEXT_TYPES}
-${declarations}\`\`\``;
+${declarations}\`\`\`${traces.some((each) => JSON.stringify(each.calls).search(MARK) >= 0) ? SECRETS : ""}`;
   if (traces.length === 1) {
     return `# The task the agent was given
 ${trace.task}
@@ -209,5 +215,3 @@ ${recordings.join("\n\n")}${feedback}`;
 }
 
 const clip = (text: string, max = 60_000): string => (text.length > max ? `${text.slice(0, max)}… [${text.length - max} characters omitted]` : text);
-
-export const cleanTrace = (trace: Trace): Trace => redact(trace as unknown as Json) as unknown as Trace;

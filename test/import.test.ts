@@ -47,7 +47,7 @@ describe("importing a Claude Code session", () => {
       block.input.note = "Bearer abcdefghijklmnopqrstuvwxyz";
     });
     const { trace } = sessionTrace(readSession(text), tools, { name: "payouts" });
-    expect(trace.calls[0]!.args).toMatchObject({ api_key: "[redacted]", note: "[redacted]" });
+    expect(trace.calls[0]!.args).toMatchObject({ api_key: "[redacted A]", note: "Bearer [redacted B]" });
   });
 
   it("refuses a call whose result is missing", () => {

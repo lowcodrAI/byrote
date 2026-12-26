@@ -1,4 +1,4 @@
-import { canonical, newId, redact, signature, toJson } from "../canonical.js";
+import { canonical, newId, signature, toJson } from "../canonical.js";
 import { CONTEXT_TYPES, toolTypes, type CompiledModule } from "../compile/bundle.js";
 import { buildIsolated } from "../compile/isolated.js";
 import type { Config } from "../config.js";
@@ -11,6 +11,7 @@ import { runSandboxed, StepFailure, type BridgeCall } from "../sandbox/host.js";
 import { inferSchema, validate } from "../schema.js";
 import type { Json, JsonSchema, PinnedTool, Trace, TraceCall, Usage } from "../types.js";
 import { sampleOf } from "../verify/verify.js";
+import { cleanRecording, reasonWithout } from "./clean.js";
 import type { Confirm } from "./recorder.js";
 
 /** A write the module would make, held back until a person says the whole run is right. */
@@ -158,6 +159,7 @@ export async function draftCodeFirst(options: Omit<CodeFirstOptions, "confirmWri
   let feedback = "";
   let good: Attempt | null = null;
   let accepted: Attempt | null = null;
+  let last: Attempt | null = null;
   const maxTries = options.maxTries ?? 6;
   let tries = 0;
 
@@ -191,6 +193,7 @@ export async function draftCodeFirst(options: Omit<CodeFirstOptions, "confirmWri
     }
     options.onProgress?.({ try: tries, stage: "running" });
     const result = await attempt(source, built.module, options);
+    last = result.attempt;
     usage = addUsage(usage, result.usage);
     costUsd = addCost(costUsd, result.costUsd);
     for (const [tool, outputs] of readsOf(result.attempt)) seen.set(tool, outputs);
@@ -217,7 +220,10 @@ export async function draftCodeFirst(options: Omit<CodeFirstOptions, "confirmWri
   }
   // Out of tries with a module that ran: verification and a person judge it, as they would any recording.
   accepted ??= good;
-  if (!accepted) throw new ByroteError("SCRIPT_ERROR", `no module ran to the end after ${tries} tries${feedback.slice(0, 4000)}`);
+  if (!accepted) {
+    // It quotes what the last module read, and a server keeps the reason a job failed.
+    throw new ByroteError("SCRIPT_ERROR", `no module ran to the end after ${tries} tries${reasonWithout(feedback, last?.steps).slice(0, 4000)}`);
+  }
   return {
     name: options.name, task: options.task, model: provider.model, source: accepted.source, module: accepted.module, declarations, tries, usage, costUsd,
     now: accepted.now, durationMs: Date.now() - started, steps: accepted.steps, output: accepted.output,
@@ -228,11 +234,13 @@ export async function draftCodeFirst(options: Omit<CodeFirstOptions, "confirmWri
 export async function sendCodeFirst(draft: CodeFirstDraft, options: Pick<CodeFirstOptions, "transport" | "config"> & { journal?: SendJournal }): Promise<Trace> {
   const sending = Date.now();
   const calls = await sendWrites(draft, options);
-  return {
-    id: newId("trc"), name: draft.name, task: redact(draft.task), source: "code-first", model: draft.model,
+  // The output is cleaned as data and only then written out: as text, its fields would say nothing of what they hold.
+  const { output, ...trace } = cleanRecording({
+    id: newId("trc"), name: draft.name, task: draft.task, source: "code-first", model: draft.model,
     startedAt: draft.now, durationMs: draft.durationMs + (Date.now() - sending), usage: draft.usage, costUsd: draft.costUsd, turns: draft.tries,
-    calls, tools: options.transport.tools().filter((tool) => calls.some((call) => call.tool === tool.name)), finalText: redact(clip(JSON.stringify(draft.output ?? null), 4000)),
-  };
+    calls, tools: options.transport.tools().filter((tool) => calls.some((call) => call.tool === tool.name)), finalText: "", output: draft.output ?? null,
+  } as Trace & { output: Json });
+  return { ...trace, finalText: clip(JSON.stringify(output), 4000) };
 }
 
 async function attempt(source: string, module: CompiledModule, options: Omit<CodeFirstOptions, "confirmWrites">): Promise<{ attempt: Attempt; usage: Usage; costUsd: number | null } | { error: string; attempt: Attempt; usage: Usage; costUsd: number | null }> {
@@ -305,7 +313,7 @@ async function sendWrites(accepted: Pick<CodeFirstDraft, "steps">, options: Pick
   const context = { policy: options.config.policy, granted: null };
   for (const step of accepted.steps) {
     if (step.kind === "read") {
-      calls.push({ ...step.call, seq: calls.length, args: redact(step.call.args), ...redact({ output: step.call.output, error: step.call.error }) });
+      calls.push({ ...step.call, seq: calls.length });
       continue;
     }
     const { tool, args } = step.write;
@@ -322,11 +330,11 @@ async function sendWrites(accepted: Pick<CodeFirstDraft, "steps">, options: Pick
       // A tool that said no did nothing; anything else, a timeout or a dropped connection, may have happened.
       const message = (error as Error).message;
       await options.journal?.result(n, { status: error instanceof ToolFailure ? "error" : "unknown", error: message });
-      calls.push({ seq: calls.length, tool, effect: "write", args: redact(args), error: message, startedAt, durationMs: Date.now() - startedAt });
+      calls.push({ seq: calls.length, tool, effect: "write", args, error: message, startedAt, durationMs: Date.now() - startedAt });
       throw new ByroteError("TOOL_ERROR", `${tool} failed while sending the confirmed writes: ${message}. The writes before it were sent.`);
     }
     await options.journal?.result(n, { status: "done" });
-    calls.push({ seq: calls.length, tool, effect: "write", args: redact(args), output: redact(output), startedAt, durationMs: Date.now() - startedAt });
+    calls.push({ seq: calls.length, tool, effect: "write", args, output, startedAt, durationMs: Date.now() - startedAt });
   }
   return calls;
 }

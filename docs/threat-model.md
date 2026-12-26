@@ -39,7 +39,9 @@ Trusted: your config file, your database, the machine byrote runs on, and the MC
 | A recording file holds a field of the wrong kind, a credential, or a name that is Markdown | `byrote import` checks the file against the format, redacts the whole of it again, and refuses a name with a control character in it. The Markdown receipt prints names as code, with no backtick inside | `test/recording-file.test.ts`, `test/receipt-markdown.test.ts` |
 | A repair asks for more power | A repair can never add a tool, and it cannot turn a tool that writes into one that reads | `test/repair.test.ts`, `test/effect-from-server.test.ts` |
 | A forged or replayed webhook | HMAC over timestamp and body, a five-minute window, and a dedupe key | `test/triggers.test.ts` |
-| Secrets end up in a recording | Known credential shapes and field names are redacted before anything is stored, in a recording made here and in a file that is imported | `test/units.test.ts`, `test/recording-file.test.ts` |
+| Secrets end up in a recording | Known credential shapes and field names are redacted before a recording is stored: one made here, one a platform sends, one a repair makes of a run, and a file that is imported. It is done once, over the whole recording, so a secret that one call names is also found where another quotes it. A platform sends its calls one by one, and until the recording ends they are stored encrypted, with a key made from `BYROTE_API_KEY`, which the database does not have | `test/secrets.test.ts`, `test/secrets-stored.test.ts`, `test/recording-file.test.ts` |
+| A script sends the wrong secret, or the mark that a recording has in place of one | Each secret of a recording has its own letter, and a mark that a tool returned never shares one with a secret. Verification replays the recording with a made-up secret at each mark, new every time, and compares them in sentences too. A call whose secret field holds a mark is denied, in a run and while recording. A script written to tell a replay from a run, by the look of a secret for instance, can still act differently in the run: read it before you approve it | `test/secrets.test.ts` |
+| Tool output is made to slow byrote down, or to break it, while secrets are looked for | They are looked for by plain comparison, with a bound on the work. When it is used up, more is taken out than needed, never less. A failure while secrets are taken out does not stop a run, an agent that takes over from it, or a draft, and its reason is not passed on | `test/find.test.ts`, `test/secrets-stored.test.ts` |
 | An agent approves its own work over MCP | No MCP tool approves, rejects, activates, exposes or edits the policy | `test/toolbox.test.ts` |
 
 ## Prompt injection
@@ -83,9 +85,18 @@ If the agent is not trusted, put the approvals where it cannot reach them:
 
 **A wrong recording.** Verification proves that the module does what the agent did. It cannot prove that the agent did the right thing.
 
-**Redaction is a filter.** It knows common key formats and field names. It does not know that a customer name is private. Recordings hold real data, so treat the database accordingly.
+**Redaction is a filter.** It knows common key formats and field names. It does not know that a customer name is private. Recordings hold real data, so treat the database accordingly. What it does not do:
 
-**What a model sees.** Recording, compiling, repairing and `llm()` steps send data to the model you configured. A compiled run without `llm()` sends nothing.
+- It does not see a secret that is a number, is in a list or an object under a secret's name, is the name of a field, or is written in another encoding than JSON's.
+- In a recording, a password is taken out of its own field, and stays where another text quotes it if it has fewer than 8 characters or more than 4,096, no letter, or nothing but letters and spaces: a short one could be any word. If a value that is not secret happens to hold a longer password, that part becomes a mark, and a script that looks inside that value may not verify.
+- The denial of marks knows names that sound like a secret, and a mark with at most one word before it. A mark in a field called `key`, or inside a URL, is sent. Verification finds it, a policy does not.
+- Tool data can put a value under a secret's name. A write that quotes that value then shows the mark to the person who approves, and the module shows where it comes from. The dry run on live data shows the value itself.
+- Verification cannot follow a secret that a script takes apart or encodes, such as a `Basic` value made of a name and a password. That workflow does not verify.
+- A tool whose schema offers several shapes (`oneOf`) with a pattern on the secret can refuse a made-up one, and the workflow does not verify.
+
+These hold what their calls returned as it came, secrets included, because the run, the send or the person who approves needs it: a run, with its input, its journal, its error and the questions it asked, until `retentionDays` removes it; the event that tells a platform why a run failed, and the report of a verification on live data, which are both kept; and a code-first draft until it is sent, refused or failed. A platform's recording that is never ended stays in the database, encrypted.
+
+**What a model sees.** Recording, compiling, repairing and `llm()` steps send data to the model you configured. The agent that `byrote record` runs, a code-first model, an `agent()` step and the agent that takes over a failed run get what the tools answer, secrets included. An agent that records over MCP, and the model that compiles or repairs, get it redacted. A compiled run without `llm()` sends nothing.
 
 **A hostile MCP server.** It runs with whatever access you gave it. byrote controls which calls reach it, not what it does with them.
 

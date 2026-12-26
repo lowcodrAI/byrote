@@ -4,6 +4,7 @@ import { buildIsolated } from "../compile/isolated.js";
 import { compilePrompt, SYSTEM } from "../compile/compile.js";
 import { effectHere, schemaHash } from "../engine/runtime.js";
 import { ByroteError } from "../errors.js";
+import { cleanerOf, orElse, UNSAID } from "../record/clean.js";
 import { addCost, ZERO_USAGE, type LlmProvider } from "../llm/provider.js";
 import { newId } from "../canonical.js";
 import { callsOf } from "../verify/verify.js";
@@ -52,21 +53,34 @@ export async function repair(options: {
 
   const permissions = repinTools(before.envelope.permissions, options.transport, steps);
   // The run that failed becomes a recording: this proposal, and every version after it, must get through it.
-  let fromRun = recorded.find((each) => each.run?.id === run.id) ?? null;
-  if (!fromRun) {
-    fromRun = await runRecording(store, run, steps, trace, permissions, options.transport);
-    await store.saveTrace(fromRun);
-  }
-  const traces = [...recorded.filter((each) => each.id !== fromRun!.id), fromRun];
+  const raw = await runRecording(store, run, steps, trace, permissions, options.transport);
+  // One cleaner for the recording and for what is said of the run, so that a secret has the same letter in both.
+  const { fromRun, traces, shown, input, journal, reason } = orElse(() => {
+    const clean = cleanerOf(raw, steps, run.error, investigation.message);
+    const told = <T>(value: T): T => clean.clean(value, { all: true });
+    const fromRun = recorded.find((each) => each.run?.id === run.id) ?? clean.recording(raw);
+    const traces = [...recorded.filter((each) => each.id !== fromRun.id), fromRun];
+    return {
+      fromRun, traces,
+      // Verification replays the recordings as they are. The model is shown them without the short secrets of the run too.
+      shown: traces.map((each) => clean.recording(each, { all: true, unnamed: each !== fromRun })),
+      input: told(run.input),
+      journal: steps.map((step) => ({ ...step, input: told(step.input), output: told(step.output), error: told(step.error) })),
+      reason: (text: string): string => orElse(() => clean.clean(text, { all: true, unnamed: true }), () => UNSAID),
+    };
+  }, () => {
+    throw new ByroteError("STATE", `the secrets of run ${run.id} could not be taken out of what a repair would send to the model, so nothing was sent`);
+  });
+  if (!recorded.includes(fromRun)) await store.saveTrace(fromRun);
   const declarations = toolTypes(permissions);
   const evidence = `# What is wrong
 Version ${before.version} of this workflow fails: ${investigation.errorCode} at ${investigation.step}, ${investigation.count} time(s).
-${investigation.message}
+${reason(investigation.message)}
 
 # The run that failed
 clock: ${new Date(run.now).toISOString()}
-input: ${canonical(run.input)}
-${steps.map((step) => `${step.seq}. ${step.kind} ${step.name} ${canonical(step.input)} → ${step.status === "done" ? canonical(step.output).slice(0, 20_000) : `${step.status} ${canonical(step.error).slice(0, 20_000)}`}`).join("\n")}
+input: ${canonical(input)}
+${journal.map((step) => `${step.seq}. ${step.kind} ${step.name} ${canonical(step.input)} → ${step.status === "done" ? canonical(step.output).slice(0, 20_000) : `${step.status} ${canonical(step.error).slice(0, 20_000)}`}`).join("\n")}
 
 # The current module
 \`\`\`ts
@@ -80,7 +94,7 @@ Make the smallest change that fixes the cause. The module must still reproduce t
     options.onProgress?.(`proposal ${tries}`);
     const completion = await provider.complete({
       system: SYSTEM,
-      prompt: `${compilePrompt(traces, declarations)}\n\n${evidence}${feedback}`,
+      prompt: `${compilePrompt(shown, declarations)}\n\n${evidence}${feedback}`,
       schema: PROPOSAL,
     });
     costUsd = addCost(costUsd, completion.costUsd);
@@ -109,7 +123,7 @@ Make the smallest change that fixes the cause. The module must still reproduce t
       await store.updateInvestigation(investigation.id, { status: "proposed", proposedVersion: version.version });
       return { investigation: { ...investigation, status: "proposed", proposedVersion: version.version }, before, version, report, explanation, costUsd };
     }
-    feedback = `\n\n# Your last proposal failed verification\n${report.checks.filter((check) => check.status === "fail").map((check) => `- ${check.title}: ${check.detail}`).join("\n")}\n\`\`\`ts\n${source}\`\`\``;
+    feedback = `\n\n# Your last proposal failed verification\n${report.checks.filter((check) => check.status === "fail").map((check) => `- ${check.title}: ${reason(check.detail ?? "")}`).join("\n")}\n\`\`\`ts\n${source}\`\`\``;
   }
   throw new ByroteError("STATE", `no proposal passed verification; ${investigation.id} stays open${feedback}`);
 }

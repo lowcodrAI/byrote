@@ -1,4 +1,4 @@
-import { canonical, getPath, signature } from "./canonical.js";
+import { canonical, getPath, markedSecret, signature } from "./canonical.js";
 import { ByroteError } from "./errors.js";
 import { OutOfTime, timed } from "./timed.js";
 import type { Approval, ArgMatcher, Effect, Json, Policy, PolicyEffect, PolicyRule } from "./types.js";
@@ -61,6 +61,8 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): { effect: PolicyEf
   if (ctx.granted && !ctx.granted.has(call.tool)) {
     return { effect: "deny", reason: `${call.tool} is not in this version's permissions` };
   }
+  const marked = markedSecret(call.args);
+  if (marked) return { effect: "deny", reason: `${marked.path} is ${JSON.stringify(marked.mark)}, with the text byrote puts in place of a secret, not the secret itself. A workflow can only send a secret it read from a tool` };
   try {
     const host = strictest(call, ctx.policy.rules) ?? {
       effect: effectOf(call.effect === "read" ? (ctx.policy.defaults?.read ?? "allow") : (ctx.policy.defaults?.write ?? "ask")),

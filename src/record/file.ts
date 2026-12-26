@@ -1,7 +1,8 @@
-import { redact, redactText } from "../canonical.js";
+import { DEEPEST, redactText } from "../canonical.js";
 import { ByroteError } from "../errors.js";
 import { validate } from "../schema.js";
 import type { Trace } from "../types.js";
+import { cleanRecording } from "./clean.js";
 import { RECORDING_V1 } from "./schema.js";
 
 /** The version of the file `byrote export` writes. Within a version fields are only added; a change that would break a reader gets a new number. */
@@ -16,10 +17,7 @@ export function toRecordingFile(trace: Trace): RecordingFile {
   return { $schema: RECORDING_SCHEMA, version: RECORDING_VERSION, ...rest };
 }
 
-/** Deeper than any tool answers, and far from where reading a value runs out of stack. */
-const DEEPEST = 200;
-
-function deeperThan(value: unknown, limit: number): boolean {
+export function deeperThan(value: unknown, limit: number): boolean {
   let level: unknown[] = [value];
   for (let depth = 0; level.length > 0; depth++) {
     if (depth > limit) return true;
@@ -76,10 +74,7 @@ export function readRecordingFile(text: string): Trace | null {
 }
 
 /**
- * A recording from a file, with credentials taken out of it wherever they are. The file may come from a tool
- * that redacts differently, or not at all. The tools keep their keys: a schema may name a property `password`.
+ * A recording from a file, cleaned like any other, and its tools too: the file may come from a tool that redacts
+ * differently, or not at all. The tools keep their keys: a schema may name a property `password`.
  */
-export function redactRecording(trace: Trace): Trace {
-  const { tools, ...rest } = trace;
-  return { ...redact(rest), tools: redactText(tools) };
-}
+export const redactRecording = (trace: Trace): Trace => ({ ...cleanRecording(trace), tools: redactText(trace.tools) });

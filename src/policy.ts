@@ -62,7 +62,7 @@ export function evaluate(call: ToolCall, ctx: PolicyContext): { effect: PolicyEf
     return { effect: "deny", reason: `${call.tool} is not in this version's permissions` };
   }
   const marked = markedSecret(call.args);
-  if (marked) return { effect: "deny", reason: `${marked.path} is ${JSON.stringify(marked.mark)}, the text byrote puts in place of a secret, not the secret itself. A workflow can only send a secret it read from a tool` };
+  if (marked) return { effect: "deny", reason: `${marked.path} is ${JSON.stringify(marked.mark)}, with the text byrote puts in place of a secret, not the secret itself. A workflow can only send a secret it read from a tool` };
   try {
     const host = strictest(call, ctx.policy.rules) ?? {
       effect: effectOf(call.effect === "read" ? (ctx.policy.defaults?.read ?? "allow") : (ctx.policy.defaults?.write ?? "ask")),

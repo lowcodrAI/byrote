@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { toRecordingFile } from "../src/record/file.js";
 import type { Json } from "./api.js";
 import { activate, DATABASES, open, runOnce, SOURCE, standardTrace, stubProvider, type Bench } from "./helpers.js";
-import { rig, unique } from "./platform-rig.js";
+import { heldDraft, rig, unique } from "./platform-rig.js";
 
 // Built at run time so that no scanner mistakes this file for a leak.
 const LIVE = ["sk", "live", "abcdefghijklmnop1234"].join("_");
@@ -53,6 +53,63 @@ describe.each(DATABASES)("what is stored of a recording holds no secret, on %s",
     const { draft, status } = (await (await r.platform.tenant(t)).store.getRecording(id))!;
     expect(status).toBe("refused");
     expect(JSON.stringify(draft)).not.toMatch(secret);
+    expect(draft.secrets).toBeUndefined();
+  });
+
+  it("one that was open when 0.4.0 stopped, once it ends, with one letter for a secret in its old and its new calls", async () => {
+    const r = await rig(database);
+    const t = `acme-${unique()}`;
+    const { store } = await r.platform.tenant(t);
+    const body = async (id: string) => JSON.stringify(await store.db.query("SELECT body FROM br_recordings WHERE tenant_id = $1 AND id = $2", [t, id]));
+    const begun = async () => {
+      const { id } = (await r.api("POST", `/v1/tenants/${t}/recordings`, { name: "keys", task: "x" })).body as { id: string };
+      const { secrets: _, ...old } = (await store.getRecording(id))!.draft;
+      old.calls = [{ seq: 0, tool: "crm.contacts", effect: "read", args: {}, output: { contacts: [], api_key: LIVE }, startedAt: 0, durationMs: 1 }];
+      await store.db.exec("UPDATE br_recordings SET body = $3 WHERE tenant_id = $1 AND id = $2", [t, id, JSON.stringify(old)]);
+      return id;
+    };
+    const stopped = await begun();
+    await r.api("POST", `/v1/tenants/${t}/recordings/${stopped}/calls`, { tool: "sheet.append", args: { name: LIVE }, output: { row: 1 } });
+    const { trace_id: traceId } = (await r.api("POST", `/v1/tenants/${t}/recordings/${stopped}/stop`, {})).body as { trace_id: string };
+    expect(await body(stopped)).not.toMatch(secret);
+    expect((await store.getTrace(traceId))!.calls).toMatchObject([{ output: { api_key: "[redacted A]" } }, { args: { name: "[redacted A]" } }]);
+    const refused = await begun();
+    await r.api("POST", `/v1/tenants/${t}/recordings/${refused}/calls`, { tool: "shell.exec", args: {} });
+    expect(await body(refused)).not.toMatch(secret);
+  });
+
+  it("one with a mark that a tool returned, which has a letter of its own", async () => {
+    const r = await rig(database);
+    const t = `acme-${unique()}`;
+    const { id } = (await r.api("POST", `/v1/tenants/${t}/recordings`, { name: "keys", task: "x" })).body as { id: string };
+    const post = (output: Json) => r.api("POST", `/v1/tenants/${t}/recordings/${id}/calls`, { tool: "crm.contacts", args: {}, output });
+    await post({ contacts: [{ note: "[redacted A]" }], password: PASSWORD });
+    await post({ contacts: [{ note: "[redacted B]" }], password: PASSWORD, said: `it is ${PASSWORD}` });
+    expect((await (await r.platform.tenant(t)).store.getRecording(id))!.draft.calls.map((call) => call.output)).toEqual([
+      { contacts: [{ note: "[redacted A]" }], password: "[redacted B]" }, { contacts: [{ note: "[redacted C]" }], password: "[redacted B]", said: "it is [redacted B]" },
+    ]);
+  });
+
+  it("nor is a call taken that nests deeper than byrote reads", async () => {
+    const r = await rig(database);
+    const t = `acme-${unique()}`;
+    const { id } = (await r.api("POST", `/v1/tenants/${t}/recordings`, { name: "keys", task: "x" })).body as { id: string };
+    let deep: Json = [];
+    for (let i = 0; i < 3_000; i++) deep = [deep];
+    expect(await r.api("POST", `/v1/tenants/${t}/recordings/${id}/calls`, { tool: "crm.contacts", args: {}, output: deep })).toMatchObject({ status: 422, body: { code: "RECORDING_REFUSED", detail: expect.stringContaining("more than 200 deep") } });
+  });
+
+  it("nor does a code-first draft once its writes are sent", async () => {
+    const r = await rig(database);
+    const t = `acme-${unique()}`;
+    (r.sim.tenant(t).contacts as unknown[]).push({ name: "Key holder", email: "k@example.com", password: PASSWORD });
+    const { id, job, send } = await heldDraft(r, t);
+    const { store } = await r.platform.tenant(t);
+    const row = async () => JSON.stringify(await store.db.query("SELECT body FROM br_recordings WHERE tenant_id = $1 AND id = $2", [t, id]));
+    expect(await row()).toMatch(secret);
+    expect((await job((await send({ by: "Ada" })).body.job_id)).body.status).toBe("succeeded");
+    expect(await row()).not.toMatch(secret);
+    expect((await r.api("GET", `/v1/tenants/${t}/code-first/${id}`)).body).toMatchObject({ status: "sent", outcome: { by: "Ada" } });
   });
 
   it("one handed to the store as it came, whose tools keep the schemas that a version is pinned to", async () => {
@@ -83,23 +140,37 @@ describe.each(DATABASES)("what is stored of a recording holds no secret, on %s",
 
   it("one made from a failed run, and no prompt or reason of its repair holds one either", async () => {
     const broken = SOURCE.replace("item.cents / 100", '("price" in item ? (() => { throw new Error("no price for " + (item as any).password); })() : item.cents / 100)');
-    const provider = stubProvider([{ explanation: "read price", source: broken }]);
+    const provider = stubProvider([{ explanation: "read price", source: broken.replace("no price", "still no price") }]);
     bench = await open({ database, provider });
     const { store, config } = bench.project;
-    await activate(bench);
-    bench.world.items = [{ id: "n", price: 12, password: PASSWORD, api_key: LIVE }];
+    await activate(bench, broken);
+    bench.world.items = [{ id: "n", cents: 1200, price: 12, password: PASSWORD, api_key: LIVE }];
     const run = await runOnce(bench);
     const [found] = await store.listInvestigations();
+    // The run's error is pruned with the run. An investigation is not, so its message quotes no secret.
+    expect(run.error!.message).toContain(`no price for ${PASSWORD}`);
+    expect(found!.message).toBe("no price for [redacted]");
     const failure = await bench.project.repair(found!.id).then(() => "", (error: Error) => error.message);
-    expect(failure).toContain("no price for [redacted A]");
+    expect(failure).toContain("still no price for [redacted A]");
     expect(failure).not.toMatch(secret);
     expect(provider.prompts.length).toBeGreaterThan(1);
     for (const prompt of provider.prompts) {
       expect(prompt).not.toMatch(secret);
       expect(prompt).toContain('"password":"[redacted A]"');
+      expect(prompt).toContain("no price for [redacted A]");
     }
     expect(JSON.stringify(await store.db.query("SELECT body FROM br_traces WHERE tenant_id = $1", [config.tenant]))).not.toMatch(secret);
     // The run's own journal keeps them: a resumed run needs what its calls returned.
     expect(JSON.stringify(await store.listSteps(run.id))).toMatch(secret);
+  });
+
+  it.each([["at most 12 characters", '{ type: "string", maxLength: 12, default: "" }', "hunter2"], ["32 or more", `{ type: "string", minLength: 32, default: "${"0".repeat(32)}" }`, "k".repeat(40)]])("a run whose input holds one of %s can be repaired", async (_rule, schema, given) => {
+    const source = SOURCE.replace("properties: {}", `properties: { password: ${schema} }`);
+    bench = await open({ database, provider: stubProvider([{ explanation: "read price", source: source.replace("item.cents / 100", '("price" in item ? (item as any).price : item.cents / 100)') }]) });
+    await activate(bench, source);
+    bench.world.items = [{ id: "n", price: 12 }];
+    expect((await runOnce(bench, { password: given })).status).toBe("failed");
+    const [found] = await bench.project.store.listInvestigations();
+    expect((await bench.project.repair(found!.id)).report.status).toBe("passed");
   });
 });

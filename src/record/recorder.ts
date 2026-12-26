@@ -38,7 +38,7 @@ export class Recorder {
     const startedAt = Date.now();
     const seq = this.seq++;
     const record = (result: Pick<TraceCall, "output" | "error">) => {
-      const call: TraceCall = { seq, tool, effect, args: this.redact(toJson(args)), startedAt, durationMs: Date.now() - startedAt, ...this.redact(result) };
+      const call: TraceCall = { seq, tool, effect, args: this.redact.raw(toJson(args)), startedAt, durationMs: Date.now() - startedAt, ...this.redact.raw(result) };
       this.calls.push(call);
       this.onCall?.(call);
     };
@@ -58,6 +58,8 @@ export class Recorder {
   };
 
   trace(meta: Pick<Trace, "name" | "task" | "source" | "model" | "startedAt"> & Partial<Pick<Trace, "usage" | "costUsd" | "turns" | "finalText" | "durationMs">>): Trace {
+    const task = this.redact.raw(meta.task);
+    const finalText = this.redact.raw(meta.finalText ?? "");
     return {
       id: newId("trc"),
       usage: ZERO_USAGE,
@@ -65,9 +67,9 @@ export class Recorder {
       turns: 0,
       durationMs: Date.now() - meta.startedAt,
       ...meta,
-      task: this.redact(meta.task),
-      finalText: this.redact(meta.finalText ?? ""),
-      calls: [...this.calls].sort((a, b) => a.seq - b.seq),
+      task,
+      finalText,
+      calls: this.redact.stored([...this.calls].sort((a, b) => a.seq - b.seq)),
       tools: this.transport.tools().filter((tool) => this.calls.some((call) => call.tool === tool.name)),
     };
   }

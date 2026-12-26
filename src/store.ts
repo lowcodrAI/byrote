@@ -1,4 +1,4 @@
-import { newId, sha256, canonical, signature } from "./canonical.js";
+import { MARK, newId, redactor, sha256, canonical, signature } from "./canonical.js";
 import { openDb, type Db, type Row, type Sql, type SqlValue } from "./db/db.js";
 import { ByroteError, type SerializedError } from "./errors.js";
 import type { CodeFirstDraft, SendEntry } from "./record/code-first.js";
@@ -500,6 +500,10 @@ export class Store {
   /** One open investigation per workflow + step + error class, however many runs hit it. */
   async recordFailure(run: Run, step: string, error: SerializedError): Promise<Investigation> {
     const now = Date.now();
+    // An error can quote what a call returned. The journal it came from is pruned, and an investigation is not.
+    const clean = redactor();
+    clean.raw([run.input, (await this.listSteps(run.id)).map((each) => [each.input, each.output, each.error])] as Json);
+    const message = clean.raw(error.message).replace(MARK, "[redacted]");
     return this.db.tx(async (sql) => {
       await sql.exec(
         `INSERT INTO br_investigations (tenant_id, id, workflow, step, error_code, status, occurrences, first_run_id, last_run_id, last_version, message, first_seen, last_seen)
@@ -507,7 +511,7 @@ export class Store {
          ON CONFLICT (tenant_id, workflow, step, error_code) WHERE status IN ('open', 'proposed')
          DO UPDATE SET occurrences = br_investigations.occurrences + 1, last_run_id = excluded.last_run_id,
            last_version = excluded.last_version, message = excluded.message, last_seen = excluded.last_seen`,
-        [this.tenant, newId("inv"), run.workflow, step, error.code, run.id, run.version, error.message.slice(0, 2000), now],
+        [this.tenant, newId("inv"), run.workflow, step, error.code, run.id, run.version, message.slice(0, 2000), now],
       );
       const [row] = await sql.query(
         `SELECT * FROM br_investigations WHERE tenant_id = $1 AND workflow = $2 AND step = $3 AND error_code = $4 AND status IN ('open', 'proposed')`,
@@ -750,7 +754,9 @@ export class Store {
       if (holder !== undefined && current.lease?.holder !== holder) return false;
       const next = change(current);
       if (!next) return false;
-      await sql.exec(`UPDATE br_recordings SET status = $3, body = $4 WHERE tenant_id = $1 AND id = $2`, [this.tenant, id, next.status, enc(next.row)]);
+      // Its writes need the real secrets until they are sent, and nothing sends them after that.
+      const kept = next.status === "held" || next.status === "sending" ? next.row : redactor().raw(next.row);
+      await sql.exec(`UPDATE br_recordings SET status = $3, body = $4 WHERE tenant_id = $1 AND id = $2`, [this.tenant, id, next.status, enc(kept)]);
       return true;
     });
   }

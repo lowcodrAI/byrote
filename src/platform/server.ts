@@ -1,10 +1,11 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, scryptSync, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Byrote } from "../byrote.js";
 import { newId, redactor, sha256, toJson } from "../canonical.js";
 import { ByroteError, type ErrorCode, type SerializedError } from "../errors.js";
 import { ZERO_USAGE } from "../llm/provider.js";
 import { heldWrites, sendReport, type SendEntry } from "../record/code-first.js";
+import { DEEPEST, deeperThan } from "../record/file.js";
 import { receipt, timeline } from "../report/report.js";
 import { unifiedDiff } from "../repair/repair.js";
 import { validate } from "../schema.js";
@@ -60,10 +61,15 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
   const outputLimit = options.maxOutputBytes ?? MiB;
   /**
    * Takes the secrets out of one part of a recording before it is stored. The parts come in requests of their own, and
-   * a secret has to keep its letter from one to the next. What is stored to know it again is a hash, under a key that
-   * is not in the database: whoever reads the database cannot try passwords against it.
+   * a secret has to keep its letter from one to the next. What is stored to know it again, until the recording ends, is
+   * a hash under a key that is not in the database: whoever reads the database cannot try passwords against it. The
+   * key is made from the API key by a slow function, so that a hash does not help to guess the API key either.
    */
-  const cleaner = (draft: RecordingDraft) => redactor(draft, (draft.secrets ??= {}), (secret) => createHmac("sha256", options.apiKey).update(`${draft.id}\n${secret}`).digest("hex"));
+  let hashKey: Buffer | null = null;
+  const cleaner = (draft: RecordingDraft) => redactor((draft.secrets ??= {}), (secret) => {
+    hashKey ??= scryptSync(options.apiKey, "byrote: secrets of an open recording", 32);
+    return createHmac("sha256", hashKey).update(`${draft.id}\n${secret}`).digest("hex");
+  });
   const sendLeaseMs = options.sendLeaseMs ?? 60_000;
 
   route("GET", "/v1/health", async () => ({ body: { ok: true, version: VERSION, protocol: 1 } }));
@@ -89,7 +95,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
       id: newId("trc"), name, task: "", source: actor ? `platform:${actor}` : "platform", model: "platform",
       startedAt: Date.now(), durationMs: 0, usage: ZERO_USAGE, costUsd: null, turns: 0, calls: [], tools: [], finalText: "",
     };
-    draft.task = cleaner(draft)(task ?? name);
+    draft.task = cleaner(draft).raw(task ?? name);
     await (await project(platform, request)).store.openRecording(draft);
     return { status: 201, body: { id: draft.id, name } };
   });
@@ -99,6 +105,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     const tool = (await byrote.tools()).tools().find((def) => def.name === call.tool);
     let refusal: string | null = null;
     if (!tool) refusal = `${call.tool} is not in this tenant's tool catalog`;
+    else if (deeperThan([call.args, call.output], DEEPEST)) refusal = `a call of ${tool.name} nests its values more than ${DEEPEST} deep`;
     else {
       const invalid = validate(tool.inputSchema, toJson(call.args ?? {}));
       if (invalid) refusal = `the args of ${tool.name} do not match its schema: ${invalid}`;
@@ -106,10 +113,13 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     }
     const updated = await byrote.store.updateRecording(request.params.id!, (draft) => {
       const clean = cleaner(draft);
-      if (refusal) return { status: "refused", draft: { ...draft, finalText: clean(refusal) } };
+      if (refusal) {
+        const { secrets: _known, ...ended } = draft;
+        return { status: "refused", draft: { ...clean.stored(ended), finalText: clean.raw(refusal) } };
+      }
+      const { args, ...result } = clean.raw({ args: toJson(call.args ?? {}), ...(call.error !== undefined ? { error: String(call.error) } : { output: toJson(call.output ?? null) }) });
       draft.calls.push({
-        seq: draft.calls.length, tool: tool!.name, effect: tool!.effect, args: clean(toJson(call.args ?? {})),
-        ...clean(call.error !== undefined ? { error: String(call.error) } : { output: toJson(call.output ?? null) }),
+        seq: draft.calls.length, tool: tool!.name, effect: tool!.effect, args, ...result,
         startedAt: Date.now() - draft.startedAt, durationMs: Number(call.duration_ms ?? 0),
       });
       return { status: "open", draft };
@@ -128,8 +138,8 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
       const used = new Set(draft.calls.map((call) => call.tool));
       const clean = cleaner(draft);
       const { secrets: _known, tools: _none, ...rest } = draft;
-      // All of it once more: calls that 0.4.0 took are in there as they came.
-      trace = { ...clean({ ...rest, durationMs: Date.now() - draft.startedAt, finalText: result ?? "" }), tools: catalog.filter((tool) => used.has(tool.name)) };
+      // The calls once more: those that 0.4.0 took are in there as they came.
+      trace = { ...clean.stored({ ...rest, durationMs: Date.now() - draft.startedAt }), finalText: clean.raw(result ?? ""), tools: catalog.filter((tool) => used.has(tool.name)) };
       return { status: "stopped", draft: trace };
     });
     if (!updated) throw new ByroteError("NOT_FOUND", `there is no recording ${request.params.id}`);

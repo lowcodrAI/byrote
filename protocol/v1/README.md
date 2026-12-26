@@ -101,7 +101,7 @@ A tenant's config lists where its tools come from:
 
 `POST /recordings/{id}/calls` takes `{ tool, args, output, duration_ms? }`, as the platform's agent made the call. Each call is checked against the tenant's catalog as it arrives. An unknown tool, or args that fail the tool's schema, fail the whole recording with `RECORDING_REFUSED`, rather than dropping the call. Verification builds its fixtures from the recording, so the recording must not hold what the catalog would refuse.
 
-Send each call as it was made, secrets included. byrote puts `[redacted A]` in place of a credential it knows by its shape or by the name of its field, with the same letter for the same secret in the whole recording, before it stores the call. `GET /traces/{id}` returns the redacted recording.
+Send each call as it was made, secrets included. byrote puts `[redacted A]` in place of a credential it knows by its shape or by the name of its field, with the same letter for the same secret in the whole recording, before it stores the call. Do not change `BYROTE_API_KEY` while a recording is open: a secret then gets a second letter, and the workflow does not verify. `GET /traces/{id}` returns the redacted recording.
 
 ### Code-first
 

@@ -17,9 +17,9 @@ export function toRecordingFile(trace: Trace): RecordingFile {
 }
 
 /** Deeper than any tool answers, and far from where reading a value runs out of stack. */
-const DEEPEST = 200;
+export const DEEPEST = 200;
 
-function deeperThan(value: unknown, limit: number): boolean {
+export function deeperThan(value: unknown, limit: number): boolean {
   let level: unknown[] = [value];
   for (let depth = 0; level.length > 0; depth++) {
     if (depth > limit) return true;
@@ -81,7 +81,7 @@ export function readRecordingFile(text: string): Trace | null {
  */
 export function cleanRecording(trace: Trace): Trace {
   const { tools, ...rest } = trace;
-  return { ...redactor(rest)(rest), tools };
+  return { ...redactor().stored(rest), tools };
 }
 
 /**

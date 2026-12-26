@@ -53,9 +53,10 @@ export async function repair(options: {
   // The run that failed becomes a recording: this proposal, and every version after it, must get through it.
   const seen = await runRecording(store, run, steps, trace, permissions, options.transport);
   // What the model is shown of the run has the letters its recording has, for a reason that verification gives names them.
-  const clean = redactor(seen);
-  const { tools, ...rest } = seen;
-  const made: Trace = { ...clean(rest), tools };
+  const clean = redactor();
+  // The task is the first recording's, and was redacted with it. The rest is the run's journal, as it came.
+  const { tools, task, ...rest } = seen;
+  const made: Trace = { task: clean.stored(task), ...clean.raw(rest), tools };
   let fromRun = recorded.find((each) => each.run?.id === run.id) ?? null;
   if (!fromRun) {
     fromRun = made;
@@ -65,12 +66,12 @@ export async function repair(options: {
   const declarations = toolTypes(permissions);
   const evidence = `# What is wrong
 Version ${before.version} of this workflow fails: ${investigation.errorCode} at ${investigation.step}, ${investigation.count} time(s).
-${clean(investigation.message)}
+${clean.raw(run.error?.message ?? investigation.message)}
 
 # The run that failed
 clock: ${new Date(run.now).toISOString()}
-input: ${canonical(clean(run.input))}
-${clean(steps).map((step) => `${step.seq}. ${step.kind} ${step.name} ${canonical(step.input)} → ${step.status === "done" ? canonical(step.output).slice(0, 20_000) : `${step.status} ${canonical(step.error).slice(0, 20_000)}`}`).join("\n")}
+input: ${canonical(clean.raw(run.input))}
+${clean.raw(steps).map((step) => `${step.seq}. ${step.kind} ${step.name} ${canonical(step.input)} → ${step.status === "done" ? canonical(step.output).slice(0, 20_000) : `${step.status} ${canonical(step.error).slice(0, 20_000)}`}`).join("\n")}
 
 # The current module
 \`\`\`ts

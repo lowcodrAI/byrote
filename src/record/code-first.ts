@@ -1,4 +1,4 @@
-import { canonical, newId, redactor, signature, toJson } from "../canonical.js";
+import { canonical, newId, redactor, signature, toJson, type Redactor } from "../canonical.js";
 import { CONTEXT_TYPES, toolTypes, type CompiledModule } from "../compile/bundle.js";
 import { buildIsolated } from "../compile/isolated.js";
 import type { Config } from "../config.js";
@@ -228,11 +228,13 @@ export async function draftCodeFirst(options: Omit<CodeFirstOptions, "confirmWri
 export async function sendCodeFirst(draft: CodeFirstDraft, options: Pick<CodeFirstOptions, "transport" | "config"> & { journal?: SendJournal }): Promise<Trace> {
   const sending = Date.now();
   const redact = redactor();
-  const calls = await sendWrites(draft, options, redact);
+  const sent = await sendWrites(draft, options, redact);
+  const said = redact.raw({ task: draft.task, finalText: clip(JSON.stringify(draft.output ?? null), 4000) });
+  const calls = redact.stored(sent);
   return {
-    id: newId("trc"), name: draft.name, task: redact(draft.task), source: "code-first", model: draft.model,
+    id: newId("trc"), name: draft.name, task: said.task, source: "code-first", model: draft.model,
     startedAt: draft.now, durationMs: draft.durationMs + (Date.now() - sending), usage: draft.usage, costUsd: draft.costUsd, turns: draft.tries,
-    calls, tools: options.transport.tools().filter((tool) => calls.some((call) => call.tool === tool.name)), finalText: redact(clip(JSON.stringify(draft.output ?? null), 4000)),
+    calls, tools: options.transport.tools().filter((tool) => calls.some((call) => call.tool === tool.name)), finalText: said.finalText,
   };
 }
 
@@ -300,13 +302,13 @@ async function attempt(source: string, module: CompiledModule, options: Omit<Cod
 }
 
 /** The confirmed writes go out once, in the module's order, each authorized again. Reads keep what they returned. */
-async function sendWrites(accepted: Pick<CodeFirstDraft, "steps">, options: Pick<CodeFirstOptions, "transport" | "config"> & { journal?: SendJournal }, redact: ReturnType<typeof redactor>): Promise<TraceCall[]> {
+async function sendWrites(accepted: Pick<CodeFirstDraft, "steps">, options: Pick<CodeFirstOptions, "transport" | "config"> & { journal?: SendJournal }, redact: Redactor): Promise<TraceCall[]> {
   const calls: TraceCall[] = [];
   let n = -1;
   const context = { policy: options.config.policy, granted: null };
   for (const step of accepted.steps) {
     if (step.kind === "read") {
-      calls.push({ ...step.call, seq: calls.length, args: redact(step.call.args), ...redact({ output: step.call.output, error: step.call.error }) });
+      calls.push({ ...step.call, seq: calls.length, args: redact.raw(step.call.args), ...redact.raw({ output: step.call.output, error: step.call.error }) });
       continue;
     }
     const { tool, args } = step.write;
@@ -323,11 +325,11 @@ async function sendWrites(accepted: Pick<CodeFirstDraft, "steps">, options: Pick
       // A tool that said no did nothing; anything else, a timeout or a dropped connection, may have happened.
       const message = (error as Error).message;
       await options.journal?.result(n, { status: error instanceof ToolFailure ? "error" : "unknown", error: message });
-      calls.push({ seq: calls.length, tool, effect: "write", args: redact(args), error: message, startedAt, durationMs: Date.now() - startedAt });
+      calls.push({ seq: calls.length, tool, effect: "write", args: redact.raw(args), error: redact.raw(message), startedAt, durationMs: Date.now() - startedAt });
       throw new ByroteError("TOOL_ERROR", `${tool} failed while sending the confirmed writes: ${message}. The writes before it were sent.`);
     }
     await options.journal?.result(n, { status: "done" });
-    calls.push({ seq: calls.length, tool, effect: "write", args: redact(args), output: redact(output), startedAt, durationMs: Date.now() - startedAt });
+    calls.push({ seq: calls.length, tool, effect: "write", args: redact.raw(args), output: redact.raw(output), startedAt, durationMs: Date.now() - startedAt });
   }
   return calls;
 }

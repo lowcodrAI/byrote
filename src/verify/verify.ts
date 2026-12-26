@@ -9,7 +9,7 @@ import { runSandboxed, StepFailure, type BridgeCall } from "../sandbox/host.js";
 import { validate } from "../schema.js";
 import { bundleHash } from "../store.js";
 import type { CheckResult, Json, Run, Step, Trace, TraceCall, VerificationReport, WorkflowVersion } from "../types.js";
-import { coverWrites, diffWrites, isStandIn, mutate, pathOf, recordedWrites, Tape, withMarks, withStandIns, type SimulatedWrite } from "./tape.js";
+import { coverWrites, diffWrites, mutate, pathOf, recordedWrites, StandIns, Tape, type SimulatedWrite } from "./tape.js";
 
 export interface VerifyOptions {
   version: WorkflowVersion;
@@ -39,12 +39,13 @@ interface Pass {
  */
 export async function verify(options: VerifyOptions): Promise<VerificationReport> {
   const { version, config } = options;
-  const traces = options.traces.map(withStandIns);
+  const secrets = new StandIns();
+  const traces = options.traces.map((trace, i) => secrets.fill(trace, i));
   if (traces.length === 0) throw new ByroteError("STATE", `${version.workflow} v${version.version} has no recording to verify against`);
   const started = Date.now();
   const checks: CheckResult[] = [];
   const add = (found: CheckResult): void => {
-    const check = withMarks(found);
+    const check = secrets.hide(found);
     checks.push(check);
     options.onCheck?.(check);
   };
@@ -82,7 +83,8 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
         const tool = pinned.get(call.name);
         // Only a call that the recording and the server both call a read is ever sent.
         const effect = opts.live ? effectHere(tool?.effect, server.get(call.name)) : tool?.effect ?? "write";
-        const invalid = tool && validate(tool.inputSchema, structuredClone(call.args), isStandIn);
+        // Not for a read that is about to be sent: what reaches a live server fits the schema, all of it.
+        const invalid = tool && validate(tool.inputSchema, structuredClone(call.args), opts.live && effect === "read" ? undefined : secrets.is);
         if (invalid) throw new StepFailure(new ByroteError("TOOL_INPUT_INVALID", `${call.name}: ${invalid}`));
         const decision = authorize({ tool: call.name, args: call.args, effect }, policy);
         if (decision.effect === "deny") throw new StepFailure(new ByroteError("POLICY_DENIED", `${call.name} denied: ${decision.reason}`));
@@ -125,7 +127,7 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
     const calls = trace.run ? [...trace.calls, ...base.calls] : trace.calls;
     // Validation fills in defaults, as it does for a real run.
     const input: Json = structuredClone(trace.run?.input ?? {});
-    const invalidInput = validate(version.envelope.inputSchema, input);
+    const invalidInput = validate(version.envelope.inputSchema, input, secrets.is);
     const first = invalidInput
       ? { error: trace.run ? `the run's input is no longer valid: ${invalidInput}` : `input {} is not valid, so a property has no default: ${invalidInput}` }
       : await attempt(() => pass(new Tape(calls), trace.startedAt, input));
@@ -137,7 +139,7 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
     paths.add(pathOf(first.sequence));
     add({ id: id("replay"), title: label("replays the recording in the sandbox"), status: "pass", detail: `${first.sequence.length} calls, ${first.driver}` });
     const expected = recordedWrites(trace);
-    const diff = trace.run && !trace.run.completedBy ? coverWrites(expected, first.writes) : diffWrites(expected, first.writes);
+    const diff = trace.run && !trace.run.completedBy ? coverWrites(expected, first.writes, secrets) : diffWrites(expected, first.writes, secrets);
     add({
       id: id("writes"), title: label(trace.run ? "makes the writes the run made" : "makes the writes the agent made"),
       status: diff.mismatches.length ? "fail" : "pass",
@@ -151,7 +153,7 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
     if (i === 0) {
       const again = await attempt(() => pass(new Tape(calls), trace.startedAt, input));
       const same = !("error" in again) && canonical([again.sequence, again.output]) === canonical([first.sequence, first.output]);
-      add({ id: "determinism", title: "two replays are identical", status: same ? "pass" : "fail", ...("error" in again ? { detail: again.error } : { detail: sha256(canonical(first.sequence)).slice(0, 12) }) });
+      add({ id: "determinism", title: "two replays are identical", status: same ? "pass" : "fail", ...("error" in again ? { detail: again.error } : { detail: sha256(canonical(secrets.hide(first.sequence))).slice(0, 12) }) });
     }
 
     // 4. Different data must lead to different writes.
@@ -170,7 +172,7 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
     const { run, steps } = options.regression;
     // Its journal holds the real secrets, and a reason that quotes one would be stored and shown to a model.
     const clean = redactor();
-    const seen = withStandIns({ ...base, calls: clean(callsOf(steps)), run: { id: run.id, input: clean(run.input), completedBy: null } }, traces.length);
+    const seen = secrets.fill({ ...base, calls: clean.raw(callsOf(steps)), run: { id: run.id, input: clean.raw(run.input), completedBy: null } }, traces.length);
     const replayed = await attempt(() => pass(new Tape([...seen.calls, ...base.calls]), run.now, seen.run!.input));
     add({
       id: "regression", title: `gets through the run that failed (${run.id})`,
@@ -204,7 +206,7 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
     hash,
     driver,
     checks,
-    writes: shown.map(({ tool, args }) => ({ tool, args: withMarks(args), decision: evaluate({ tool, args, effect: "write" }, policy).effect })),
+    writes: shown.map(({ tool, args }) => ({ tool, args: secrets.hide(args), decision: evaluate({ tool, args, effect: "write" }, policy).effect })),
     llmCostUsd,
     durationMs: Date.now() - started,
     coverage: { recordings: traces.length, paths: paths.size },

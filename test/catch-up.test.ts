@@ -65,6 +65,8 @@ describe.each(DATABASES)("a cron time that passed while no worker was running, o
     expect((await runs()).map(({ trigger: by, now }) => ({ by, now }))).toEqual([{ by: "cron", now: NEW_YEAR }]);
     await down();
     // Its run is deleted by retention, and with it the key that would have stopped a second one.
+    // Not in the millisecond it ended in: retention deletes what ended before now.
+    await new Promise((resolve) => setTimeout(resolve, 5));
     await bench.project.store.prune(0);
     expect(await runs()).toEqual([]);
     await up();

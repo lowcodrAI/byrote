@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import { redact } from "../src/canonical.js";
+import { MARK, redact } from "../src/canonical.js";
 import { compilePrompt } from "../src/compile/compile.js";
 import { evaluate } from "../src/policy.js";
 import { Cleaner, cleanRecording } from "../src/record/clean.js";
@@ -96,7 +96,8 @@ describe("secrets in a recording", () => {
       const once = cleanRecording(raw);
       expect(cleanRecording(once), JSON.stringify(raw)).toEqual(once);
       const secret = (raw.calls[0]!.output as { password: string }).password;
-      if (secret.trim().startsWith("hunter2-abc")) expect(JSON.stringify(once)).not.toContain(JSON.stringify(secret).slice(1, -1));
+      // Without the marks: `hunter2-abc` and a mark put behind it read like the password `hunter2-abc[redacted `, and are not it.
+      if (secret.trim().startsWith("hunter2-abc") && secret.search(MARK) < 0) expect(JSON.stringify(once).replace(MARK, "\0")).not.toContain(JSON.stringify(secret).slice(1, -1));
     }
   });
 

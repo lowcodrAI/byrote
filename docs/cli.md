@@ -37,7 +37,7 @@
 | --- | --- |
 | `byrote serve [--port 8321] [--host 127.0.0.1]` | Run triggers (cron, webhook, poll), resume runs, apply retention |
 | `byrote approvals` | Everything waiting for a person |
-| `byrote runs [workflow]` | Recent runs |
+| `byrote runs [workflow] [--json]` | Recent runs, optionally filtered by workflow. Use `--json` for an array of the table rows with `createdAt` in milliseconds since the Unix epoch. |
 | `byrote timeline <run> [--json]` | Every step of a run, with timing and cost |
 | `byrote receipt <workflow> [--json\|--markdown]` | Compare time, tokens, tool calls and cost. Use `--markdown` for a table and notes to paste into a pull request. |
 | `byrote resume <run>` | Continue a run whose process died |

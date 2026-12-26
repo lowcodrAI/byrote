@@ -85,7 +85,7 @@ describe("the recording file", () => {
     expect(imported.name).toBe("from-a-colleague");
     const stored = JSON.stringify(await bench.project.store.getTrace(imported.id));
     expect(stored).not.toMatch(/hunter2|abc\.def\.ghi|not-a-real-key|notarealkey/);
-    expect((await bench.project.store.getTrace(imported.id))!.calls[1]!.args).toEqual({ id: "a", euros: 12, password: "[redacted]", headers: { authorization: "[redacted]" } });
+    expect((await bench.project.store.getTrace(imported.id))!.calls[1]!.args).toEqual({ id: "a", euros: 12, password: "[redacted C]", headers: { authorization: "[redacted D]" } });
     expect(await bench.project.importRecording('{"type":"user"}\n{"type":"assistant"}\n')).toBeNull();
     await expect(bench.project.importRecording(JSON.stringify({ ...file, costUsd: "oops" }))).rejects.toThrow(/not a version 1 recording/);
     await bench.project.close();
@@ -104,7 +104,7 @@ describe("the recording file", () => {
     const stored = (await bench.project.store.getTrace(imported.id))! as Record<string, any>;
     expect(JSON.stringify(stored)).not.toMatch(/hunter2|abc\.def\.ghi|notarealkey|notarealtoken/);
     expect(stored.tools[0].inputSchema).toEqual({ type: "object", properties: { password: { type: "string", default: "[redacted]" } } });
-    expect(stored.notes).toEqual({ password: "[redacted]", by: "a tool that adds fields" });
+    expect(stored.notes).toEqual({ password: "[redacted D]", by: "a tool that adds fields" });
     await bench.project.close();
   });
 

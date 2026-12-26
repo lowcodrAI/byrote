@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: verification passed a script that sent the wrong secret, or the text `[redacted]` in place of one, and a run then sent it. It affects 0.4.0 and earlier, for a task whose tool takes a password or a key as an argument. A recording had the same `[redacted]` for every secret. Each one now has its own letter, `[redacted A]`, and verification replays the recording with a made-up secret at each. In a recording made earlier the secrets still look alike: record such a task again.
+- A call is denied when a field such as `password` or `api_key` holds the text byrote puts in place of a secret, in a run as while recording. An agent that records over MCP is not shown secrets, and could send that text for real.
+
 ## 0.4.0, 2026-12-25
 
 ### Before you upgrade

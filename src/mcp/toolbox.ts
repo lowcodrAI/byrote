@@ -154,7 +154,7 @@ export function toolbox(access: AgentAccess): Toolset {
         recording = null;
         const worked = recorder.calls.filter((call) => call.error === undefined).length;
         if (worked === 0) throw new ByroteError("STATE", "no tool call succeeded, so there is nothing to keep. The recording was discarded.");
-        await access.saveTrace(recorder.trace({ name, task, source: "mcp", model: "not reported", startedAt, finalText: redact(String(summary)) }));
+        await access.saveTrace(recorder.trace({ name, task, source: "mcp", model: "not reported", startedAt, finalText: String(summary) }));
         return { recorded: name, calls: worked, next: `Call byrote_compile with recording "${name}".` };
       },
     },

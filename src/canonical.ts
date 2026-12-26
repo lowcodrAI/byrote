@@ -34,22 +34,61 @@ const SECRET_KEY = /^(authorization|password|passwd|secret|client_secret|api[-_]
 const SECRET_VALUE =
   /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}|\bsk-[A-Za-z0-9_-]{20,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bwhsec_[A-Za-z0-9]{16,}|\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
 
-/** The same patterns in the text only, for a value whose keys are structure: a schema may have a property called `password`. */
-export function redactText<T>(value: T): T {
-  if (typeof value === "string") return value.replace(SECRET_VALUE, "[redacted]") as T;
-  if (Array.isArray(value)) return value.map(redactText) as T;
-  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactText(v)])) as T;
+/** What stands where a secret was: `[redacted]`, or in a recording `[redacted A]`, one letter for each secret. */
+export const MARK = /\[redacted(?: ([A-Z]+))?\]/g;
+const isMark = (text: string): boolean => /^\[redacted(?: [A-Z]+)?\]$/.test(text);
+
+/** The value with `change` applied to every text in it. The key comes along: a field may be secret for its name. */
+export function mapText<T>(value: T, change: (text: string, key?: string) => string, key?: string): T {
+  if (typeof value === "string") return change(value, key) as T;
+  if (Array.isArray(value)) return value.map((item) => mapText(item, change)) as T;
+  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapText(v, change, k)])) as T;
   return value;
 }
 
+const byShape = (text: string, name: (secret: string) => string): string => text.replace(SECRET_VALUE, name);
+const byKeyOrShape = (name: (secret: string) => string) => (text: string, key?: string): string =>
+  key !== undefined && SECRET_KEY.test(key) ? (isMark(text) ? text : name(text)) : byShape(text, name);
+const unnamed = (): string => "[redacted]";
+
+/** The same patterns in the text only, for a value whose keys are structure: a schema may have a property called `password`. */
+export const redactText = <T>(value: T): T => mapText(value, (text) => byShape(text, unnamed));
+
 /** Credentials never reach a trace, a prompt or a fixture. */
-export function redact<T>(value: T): T {
-  if (typeof value === "string") return value.replace(SECRET_VALUE, "[redacted]") as T;
-  if (Array.isArray(value)) return value.map(redact) as T;
-  if (value !== null && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [k, SECRET_KEY.test(k) && typeof v === "string" ? "[redacted]" : redact(v)]),
-    ) as T;
+export const redact = <T>(value: T): T => mapText(value, byKeyOrShape(unnamed));
+
+/**
+ * `redact` for the parts of one recording. The same secret gets the same letter in all of them and another secret
+ * another one: with a single mark for all, verification could not tell a script that sends the wrong secret.
+ * `holds` is what was redacted before: its letters are taken.
+ */
+export function redactor(holds: unknown = null): <T>(value: T) => T {
+  const taken = new Set(Array.from((JSON.stringify(holds) ?? "").matchAll(MARK), ([, letter]) => letter));
+  const names = new Map<string, string>();
+  let next = 0;
+  const name = (secret: string): string => {
+    let mark = names.get(secret);
+    if (mark === undefined) {
+      while (taken.has(letters(next))) next++;
+      mark = `[redacted ${letters(next++)}]`;
+      names.set(secret, mark);
+    }
+    return mark;
+  };
+  return (value) => mapText(value, byKeyOrShape(name));
+}
+
+/** A to Z, then AA. Not a number: verification changes the numbers of a recording, and compares those in its prose. */
+export const letters = (n: number): string => (n < 26 ? "" : letters(Math.floor(n / 26) - 1)) + String.fromCharCode(65 + (n % 26));
+
+/** The first secret field that holds a mark, or null. The mark is not the secret, so a call that has one is wrong. */
+export function markedSecret(value: Json, path = ""): { path: string; mark: string } | null {
+  if (value === null || typeof value !== "object") return null;
+  for (const [key, item] of Object.entries(value)) {
+    const at = path ? `${path}.${key}` : key;
+    if (typeof item === "string" && SECRET_KEY.test(key) && isMark(item)) return { path: at, mark: item };
+    const inside = markedSecret(item as Json, at);
+    if (inside) return inside;
   }
-  return value;
+  return null;
 }

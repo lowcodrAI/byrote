@@ -1,4 +1,4 @@
-import { canonical, redact } from "../canonical.js";
+import { canonical, MARK, redact } from "../canonical.js";
 import type { Config } from "../config.js";
 import { schemaHash } from "../engine/runtime.js";
 import { ByroteError } from "../errors.js";
@@ -159,6 +159,12 @@ Rules:
 - Intl, toLocaleString, localeCompare, fetch, timers and process do not exist. Use Math.round for money, and compare strings with < and >.
 - Write it for the person who will review it: small named helpers, a short comment only where the rule is not obvious.`;
 
+/** Said only when a recording has a mark, so the prompt of every other task stays as it was measured. */
+const SECRETS = `
+
+# Secrets
+\`[redacted A]\` stands where the recording had a secret. The same letter is the same secret, another letter another one. Take a secret from the field of the tool output that has its letter. Never write a mark in the module: it is not the secret, and a call that sends one is refused.`;
+
 export function compilePrompt(given: Trace | Trace[], declarations: string, feedback = ""): string {
   const traces = Array.isArray(given) ? given : [given];
   const trace = traces[0]!;
@@ -170,7 +176,7 @@ export function compilePrompt(given: Trace | Trace[], declarations: string, feed
   const types = `# Types available to the module
 \`\`\`ts
 ${CONTEXT_TYPES}
-${declarations}\`\`\``;
+${declarations}\`\`\`${traces.some((each) => JSON.stringify(each.calls).search(MARK) >= 0) ? SECRETS : ""}`;
   if (traces.length === 1) {
     return `# The task the agent was given
 ${trace.task}

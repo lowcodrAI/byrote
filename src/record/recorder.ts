@@ -1,4 +1,4 @@
-import { newId, redact, signature, toJson } from "../canonical.js";
+import { newId, redactor, signature, toJson } from "../canonical.js";
 import type { Config } from "../config.js";
 import type { AgentEvent, LlmProvider } from "../llm/provider.js";
 import { ZERO_USAGE } from "../llm/provider.js";
@@ -16,6 +16,7 @@ export type Confirm = (tool: string, args: Json, reason: string) => Promise<bool
 export class Recorder {
   readonly calls: TraceCall[] = [];
   private seq = 0;
+  private readonly redact = redactor();
 
   constructor(
     private readonly transport: ToolTransport,
@@ -37,7 +38,7 @@ export class Recorder {
     const startedAt = Date.now();
     const seq = this.seq++;
     const record = (result: Pick<TraceCall, "output" | "error">) => {
-      const call: TraceCall = { seq, tool, effect, args: redact(toJson(args)), startedAt, durationMs: Date.now() - startedAt, ...redact(result) };
+      const call: TraceCall = { seq, tool, effect, args: this.redact(toJson(args)), startedAt, durationMs: Date.now() - startedAt, ...this.redact(result) };
       this.calls.push(call);
       this.onCall?.(call);
     };
@@ -62,10 +63,10 @@ export class Recorder {
       usage: ZERO_USAGE,
       costUsd: null,
       turns: 0,
-      finalText: "",
       durationMs: Date.now() - meta.startedAt,
       ...meta,
-      task: redact(meta.task),
+      task: this.redact(meta.task),
+      finalText: this.redact(meta.finalText ?? ""),
       calls: [...this.calls].sort((a, b) => a.seq - b.seq),
       tools: this.transport.tools().filter((tool) => this.calls.some((call) => call.tool === tool.name)),
     };
@@ -96,6 +97,6 @@ export async function record(options: {
   });
   return recorder.trace({
     name: options.name, task: options.task, source: options.provider.id, model: result.model, startedAt,
-    usage: result.usage, costUsd: result.costUsd, turns: result.turns, finalText: redact(result.text), durationMs: result.durationMs,
+    usage: result.usage, costUsd: result.costUsd, turns: result.turns, finalText: result.text, durationMs: result.durationMs,
   });
 }

@@ -9,7 +9,7 @@ import { runSandboxed, StepFailure, type BridgeCall } from "../sandbox/host.js";
 import { validate } from "../schema.js";
 import { bundleHash } from "../store.js";
 import type { CheckResult, Json, Run, Step, Trace, TraceCall, VerificationReport, WorkflowVersion } from "../types.js";
-import { coverWrites, diffWrites, mutate, pathOf, recordedWrites, Tape, type SimulatedWrite } from "./tape.js";
+import { coverWrites, diffWrites, mutate, pathOf, recordedWrites, Tape, withMarks, withStandIns, type SimulatedWrite } from "./tape.js";
 
 export interface VerifyOptions {
   version: WorkflowVersion;
@@ -38,11 +38,13 @@ interface Pass {
  * except to answer the script's own llm() steps. No write leaves this function.
  */
 export async function verify(options: VerifyOptions): Promise<VerificationReport> {
-  const { version, traces, config } = options;
+  const { version, config } = options;
+  const traces = options.traces.map(withStandIns);
   if (traces.length === 0) throw new ByroteError("STATE", `${version.workflow} v${version.version} has no recording to verify against`);
   const started = Date.now();
   const checks: CheckResult[] = [];
-  const add = (check: CheckResult): void => {
+  const add = (found: CheckResult): void => {
+    const check = withMarks(found);
     checks.push(check);
     options.onCheck?.(check);
   };
@@ -199,7 +201,7 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
     hash,
     driver,
     checks,
-    writes: shown.map(({ tool, args }) => ({ tool, args, decision: evaluate({ tool, args, effect: "write" }, policy).effect })),
+    writes: shown.map(({ tool, args }) => ({ tool, args: withMarks(args), decision: evaluate({ tool, args, effect: "write" }, policy).effect })),
     llmCostUsd,
     durationMs: Date.now() - started,
     coverage: { recordings: traces.length, paths: paths.size },

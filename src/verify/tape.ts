@@ -1,4 +1,4 @@
-import { canonical } from "../canonical.js";
+import { canonical, letters, MARK, mapText } from "../canonical.js";
 import { ByroteError } from "../errors.js";
 import type { Json, Trace, TraceCall } from "../types.js";
 
@@ -40,6 +40,21 @@ export class Tape {
     );
   }
 }
+
+const STAND_IN = /byrote-secret(?:-([A-Z]+))?-in-[A-Z]+/g;
+
+/**
+ * The recording with a made-up secret at each mark. A script that carries a secret from a read to a write carries this
+ * one too, and a script that has the mark in its own text is found out. Two recordings may use one letter for
+ * different secrets, so the made-up ones say which recording they are from.
+ */
+export function withStandIns(trace: Trace, index: number): Trace {
+  const swap = <T>(value: T): T => mapText(value, (text) => text.replace(MARK, (_, letter?: string) => `byrote-secret${letter ? `-${letter}` : ""}-in-${letters(index)}`));
+  return { ...trace, calls: swap(trace.calls), ...(trace.run ? { run: { ...trace.run, input: swap(trace.run.input) } } : {}) };
+}
+
+/** Back to the marks, for what a person or a model reads. */
+export const withMarks = <T>(value: T): T => mapText(value, (text) => text.replace(STAND_IN, (_, letter?: string) => (letter ? `[redacted ${letter}]` : "[redacted]")));
 
 /** Every successful write the agent made: the expected result, straight from the trace. */
 export const recordedWrites = (trace: Trace): SimulatedWrite[] =>

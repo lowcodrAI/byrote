@@ -40,6 +40,7 @@ Trusted: your config file, your database, the machine byrote runs on, and the MC
 | A repair asks for more power | A repair can never add a tool, and it cannot turn a tool that writes into one that reads | `test/repair.test.ts`, `test/effect-from-server.test.ts` |
 | A forged or replayed webhook | HMAC over timestamp and body, a five-minute window, and a dedupe key | `test/triggers.test.ts` |
 | Secrets end up in a recording | Known credential shapes and field names are redacted before anything is stored, in a recording made here and in a file that is imported | `test/units.test.ts`, `test/recording-file.test.ts` |
+| A script sends the wrong secret, or the mark that a recording has in place of one | Each secret of a recording gets its own letter, and verification replays the recording with a made-up secret at each. A call whose secret field holds a mark is denied, in a run and while recording | `test/secrets.test.ts` |
 | An agent approves its own work over MCP | No MCP tool approves, rejects, activates, exposes or edits the policy | `test/toolbox.test.ts` |
 
 ## Prompt injection
@@ -83,7 +84,7 @@ If the agent is not trusted, put the approvals where it cannot reach them:
 
 **A wrong recording.** Verification proves that the module does what the agent did. It cannot prove that the agent did the right thing.
 
-**Redaction is a filter.** It knows common key formats and field names. It does not know that a customer name is private. Recordings hold real data, so treat the database accordingly.
+**Redaction is a filter.** It knows common key formats and field names. It does not know that a customer name is private. Recordings hold real data, so treat the database accordingly. In a recording made with 0.4.0 or earlier every secret has the same mark, so verification cannot tell one from another there: record the task again if it sends one.
 
 **What a model sees.** Recording, compiling, repairing and `llm()` steps send data to the model you configured. A compiled run without `llm()` sends nothing.
 

@@ -1,4 +1,4 @@
-import { redact, redactText } from "../canonical.js";
+import { redactor, redactText } from "../canonical.js";
 import { ByroteError } from "../errors.js";
 import { validate } from "../schema.js";
 import type { Trace } from "../types.js";
@@ -81,5 +81,5 @@ export function readRecordingFile(text: string): Trace | null {
  */
 export function redactRecording(trace: Trace): Trace {
   const { tools, ...rest } = trace;
-  return { ...redact(rest), tools: redactText(tools) };
+  return { ...redactor(rest)(rest), tools: redactText(tools) };
 }

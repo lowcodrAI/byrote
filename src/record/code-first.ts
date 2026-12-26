@@ -1,4 +1,4 @@
-import { canonical, newId, redact, signature, toJson } from "../canonical.js";
+import { canonical, newId, redactor, signature, toJson } from "../canonical.js";
 import { CONTEXT_TYPES, toolTypes, type CompiledModule } from "../compile/bundle.js";
 import { buildIsolated } from "../compile/isolated.js";
 import type { Config } from "../config.js";
@@ -227,7 +227,8 @@ export async function draftCodeFirst(options: Omit<CodeFirstOptions, "confirmWri
 /** The second half, once a person has confirmed the held writes: they go out once, and the run becomes the recording. */
 export async function sendCodeFirst(draft: CodeFirstDraft, options: Pick<CodeFirstOptions, "transport" | "config"> & { journal?: SendJournal }): Promise<Trace> {
   const sending = Date.now();
-  const calls = await sendWrites(draft, options);
+  const redact = redactor();
+  const calls = await sendWrites(draft, options, redact);
   return {
     id: newId("trc"), name: draft.name, task: redact(draft.task), source: "code-first", model: draft.model,
     startedAt: draft.now, durationMs: draft.durationMs + (Date.now() - sending), usage: draft.usage, costUsd: draft.costUsd, turns: draft.tries,
@@ -299,7 +300,7 @@ async function attempt(source: string, module: CompiledModule, options: Omit<Cod
 }
 
 /** The confirmed writes go out once, in the module's order, each authorized again. Reads keep what they returned. */
-async function sendWrites(accepted: Pick<CodeFirstDraft, "steps">, options: Pick<CodeFirstOptions, "transport" | "config"> & { journal?: SendJournal }): Promise<TraceCall[]> {
+async function sendWrites(accepted: Pick<CodeFirstDraft, "steps">, options: Pick<CodeFirstOptions, "transport" | "config"> & { journal?: SendJournal }, redact: ReturnType<typeof redactor>): Promise<TraceCall[]> {
   const calls: TraceCall[] = [];
   let n = -1;
   const context = { policy: options.config.policy, granted: null };

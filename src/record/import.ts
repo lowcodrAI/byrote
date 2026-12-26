@@ -1,4 +1,4 @@
-import { newId, redact, toJson } from "../canonical.js";
+import { newId, redactor, toJson } from "../canonical.js";
 import { ByroteError } from "../errors.js";
 import { addUsage, ZERO_USAGE } from "../llm/provider.js";
 import { normalizeResult } from "../mcp/transport.js";
@@ -152,6 +152,7 @@ export function sessionTrace(session: Session, tools: ToolDef[], options: { name
   }
   const kept = session.calls.filter((call) => bind(call.name));
   if (kept.length === 0) refuse("none of the session's calls go to an MCP server configured in this folder");
+  const redact = redactor();
   const calls: TraceCall[] = kept.map((call, seq) => {
     const tool = bind(call.name)!;
     let result: Pick<TraceCall, "output" | "error">;

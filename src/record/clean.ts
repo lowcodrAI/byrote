@@ -75,7 +75,8 @@ export class Cleaner {
 
   private mark(secret: string, how: Hiding): string {
     if (how.unnamed) return UNNAMED;
-    const known = this.escaped.get(secret) ?? secret;
+    // A secret of its own first: it can read like another one written as JSON.
+    const known = this.secrets.has(secret) ? secret : this.escaped.get(secret) ?? secret;
     let name = this.names.get(known);
     if (name === undefined) {
       while (this.taken.has(letters(this.next))) this.next++;

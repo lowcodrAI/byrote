@@ -68,6 +68,13 @@ describe("secrets in a recording", () => {
     expect(clean({ password: "abcd-efgh-1", secret: "efgh-1-ijkl", note: "x abcd-efgh-1-ijkl y" }).note).toMatch(/^x \[redacted [A-Z]\] y$/);
   });
 
+  it("have a letter of their own even when one reads like the other written as JSON", () => {
+    const [password, api_key] = ['x"12345678', 'x\\"12345678'];
+    expect(JSON.stringify(password)).toBe(`"${api_key}"`);
+    expect(clean({ password, api_key, sent: { password } })).toEqual({ password: "[redacted A]", api_key: "[redacted B]", sent: { password: "[redacted A]" } });
+    expect(clean({ api_key, password })).toEqual({ api_key: "[redacted A]", password: "[redacted B]" });
+  });
+
   it("known only by their looks are taken out where they are, and hide nothing else", () => {
     const key = `-----BEGIN RSA PRIVATE KEY-----\n${rnd(400)}\n-----END RSA PRIVATE KEY-----`;
     expect(clean({ note: `${key} and ${key}-----BEGIN PRIVATE KEY-----` }).note).toBe("[redacted A] and [redacted A]-----BEGIN PRIVATE KEY-----");
@@ -176,6 +183,13 @@ describe("a script that sends a secret", () => {
     const { report, detail } = await judge(script("a.api_key"), (world) => cleanRecording(session(world)));
     expect(report.status).toBe("failed");
     expect(detail).toContain('vault.save password: recorded "[redacted A]", script wrote "[redacted B]"');
+  });
+
+  it("fails with another one that reads like the right one written as JSON", async () => {
+    const [password, api_key] = ['x"12345678', 'x\\"12345678'];
+    bench = await open({ world: vault(text, { password, api_key }), trace: (world) => cleanRecording(session(world, password)) });
+    await addVersion(bench, script("a.api_key"));
+    expect((await bench.project.verify("sync")).report.status).toBe("failed");
   });
 
   it.each([

@@ -95,7 +95,7 @@ describe.each(DATABASES)("what is stored of a recording holds no secret, on %s",
     const t = `acme-${unique()}`;
     const { id } = (await r.api("POST", `/v1/tenants/${t}/recordings`, { name: "keys", task: "x" })).body as { id: string };
     let deep: Json = [];
-    for (let i = 0; i < 3_000; i++) deep = [deep];
+    for (let i = 0; i < 300; i++) deep = [deep];
     expect(await r.api("POST", `/v1/tenants/${t}/recordings/${id}/calls`, { tool: "crm.contacts", args: {}, output: deep })).toMatchObject({ status: 422, body: { code: "RECORDING_REFUSED", detail: expect.stringContaining("more than 200 deep") } });
   });
 

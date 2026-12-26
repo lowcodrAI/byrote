@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.0, 2026-12-27
 
 ### Before you upgrade
 
-- A recording made with 0.4.0 or earlier has the same `[redacted]` for every secret, so verification cannot tell one from another in it. If a task passes a password or a key from one tool to another, record it again.
+- Stop every 0.4.0 server and worker before the first 0.5.0 one starts. One that still runs on the same database goes on storing a platform's recordings with their secrets and giving them out, and answers 500 to a call for a recording that 0.5.0 opened.
+- A recording made with 0.4.0 or earlier has the same `[redacted]` for every secret, so verification cannot tell one from another in it. If a task passes a password or a key from one tool to another, record it again. One that a platform sent through the API held the real values, and gets its letters as it is read.
 - A script that makes a new value out of a secret, such as `Basic` and the base64 of a name and a password, or one part of a cookie, cannot be verified, and neither can one that decides on what a field with a secret's name says, such as `authorization: "approved"`. With a platform's recordings they could, since those held the real values. A version that is active keeps running, and a new compile or a repair of that workflow fails.
 - What an older version stored stays in the database as it was. A recording in `br_traces` is redacted each time it is read, and a code-first draft that is over too. The rows themselves, those of `br_recordings` and the messages in `br_investigations` are not rewritten. If someone who should not have them can read the database, change the secrets that a platform's recordings and failed runs held.
 - Let open platform recordings end before you change `BYROTE_API_KEY`. One that was begun under another key is refused, and has to be recorded again.

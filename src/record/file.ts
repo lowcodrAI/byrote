@@ -76,10 +76,16 @@ export function readRecordingFile(text: string): Trace | null {
 }
 
 /**
- * A recording from a file, with credentials taken out of it wherever they are. The file may come from a tool
- * that redacts differently, or not at all. The tools keep their keys: a schema may name a property `password`.
+ * A recording with its credentials taken out. The store does this to every one it takes and every one it gives, so
+ * nobody has to remember to. The tools stay as their server sent them: a workflow is pinned to their schemas.
  */
-export function redactRecording(trace: Trace): Trace {
+export function cleanRecording(trace: Trace): Trace {
   const { tools, ...rest } = trace;
-  return { ...redactor(rest)(rest), tools: redactText(tools) };
+  return { ...redactor(rest)(rest), tools };
 }
+
+/**
+ * The same for a recording from a file, tools included: the file may come from a tool that redacts differently, or
+ * not at all. The tools keep their keys: a schema may name a property `password`.
+ */
+export const redactRecording = (trace: Trace): Trace => ({ ...cleanRecording(trace), tools: redactText(trace.tools) });

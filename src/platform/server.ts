@@ -1,14 +1,14 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Byrote } from "../byrote.js";
-import { newId, sha256, toJson } from "../canonical.js";
+import { newId, redactor, sha256, toJson } from "../canonical.js";
 import { ByroteError, type ErrorCode, type SerializedError } from "../errors.js";
 import { ZERO_USAGE } from "../llm/provider.js";
 import { heldWrites, sendReport, type SendEntry } from "../record/code-first.js";
 import { receipt, timeline } from "../report/report.js";
 import { unifiedDiff } from "../repair/repair.js";
 import { validate } from "../schema.js";
-import type { DraftRow, Store } from "../store.js";
+import type { DraftRow, RecordingDraft, Store } from "../store.js";
 import type { Approval, Investigation, Json, Run, Step, Trace, Trigger, VerificationReport, WorkflowVersion } from "../types.js";
 import { assertTrigger } from "../triggers/check.js";
 import { checkSignature, hookPayload } from "../triggers/webhook.js";
@@ -58,6 +58,12 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
   const t = (path: string) => `/v1/tenants/{tenant}${path}`;
   const project = (platform: Platform, request: Request) => platform.tenant(request.params.tenant!);
   const outputLimit = options.maxOutputBytes ?? MiB;
+  /**
+   * Takes the secrets out of one part of a recording before it is stored. The parts come in requests of their own, and
+   * a secret has to keep its letter from one to the next. What is stored to know it again is a hash, under a key that
+   * is not in the database: whoever reads the database cannot try passwords against it.
+   */
+  const cleaner = (draft: RecordingDraft) => redactor(draft, (draft.secrets ??= {}), (secret) => createHmac("sha256", options.apiKey).update(`${draft.id}\n${secret}`).digest("hex"));
   const sendLeaseMs = options.sendLeaseMs ?? 60_000;
 
   route("GET", "/v1/health", async () => ({ body: { ok: true, version: VERSION, protocol: 1 } }));
@@ -79,10 +85,11 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
   route("POST", t("/recordings"), async (platform, request) => {
     const { name, task, actor } = (request.body ?? {}) as { name?: string; task?: string; actor?: string };
     if (!name || !/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new ByroteError("INPUT_INVALID", "name: lowercase letters, digits and dashes, starting with a letter");
-    const draft: Trace = {
-      id: newId("trc"), name, task: task ?? name, source: actor ? `platform:${actor}` : "platform", model: "platform",
+    const draft: RecordingDraft = {
+      id: newId("trc"), name, task: "", source: actor ? `platform:${actor}` : "platform", model: "platform",
       startedAt: Date.now(), durationMs: 0, usage: ZERO_USAGE, costUsd: null, turns: 0, calls: [], tools: [], finalText: "",
     };
+    draft.task = cleaner(draft)(task ?? name);
     await (await project(platform, request)).store.openRecording(draft);
     return { status: 201, body: { id: draft.id, name } };
   });
@@ -98,10 +105,11 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
       else if (Buffer.byteLength(JSON.stringify(call.output ?? null)) > outputLimit) refusal = `the output of ${tool.name} is larger than ${outputLimit} bytes`;
     }
     const updated = await byrote.store.updateRecording(request.params.id!, (draft) => {
-      if (refusal) return { status: "refused", draft: { ...draft, finalText: refusal } };
+      const clean = cleaner(draft);
+      if (refusal) return { status: "refused", draft: { ...draft, finalText: clean(refusal) } };
       draft.calls.push({
-        seq: draft.calls.length, tool: tool!.name, effect: tool!.effect, args: toJson(call.args ?? {}),
-        ...(call.error !== undefined ? { error: String(call.error) } : { output: toJson(call.output ?? null) }),
+        seq: draft.calls.length, tool: tool!.name, effect: tool!.effect, args: clean(toJson(call.args ?? {})),
+        ...clean(call.error !== undefined ? { error: String(call.error) } : { output: toJson(call.output ?? null) }),
         startedAt: Date.now() - draft.startedAt, durationMs: Number(call.duration_ms ?? 0),
       });
       return { status: "open", draft };
@@ -118,7 +126,10 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     let trace: Trace | null = null;
     const updated = await byrote.store.updateRecording(request.params.id!, (draft) => {
       const used = new Set(draft.calls.map((call) => call.tool));
-      trace = { ...draft, durationMs: Date.now() - draft.startedAt, finalText: result ?? "", tools: catalog.filter((tool) => used.has(tool.name)) };
+      const clean = cleaner(draft);
+      const { secrets: _known, tools: _none, ...rest } = draft;
+      // All of it once more: calls that 0.4.0 took are in there as they came.
+      trace = { ...clean({ ...rest, durationMs: Date.now() - draft.startedAt, finalText: result ?? "" }), tools: catalog.filter((tool) => used.has(tool.name)) };
       return { status: "stopped", draft: trace };
     });
     if (!updated) throw new ByroteError("NOT_FOUND", `there is no recording ${request.params.id}`);

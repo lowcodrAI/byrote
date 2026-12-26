@@ -60,20 +60,23 @@ export const redact = <T>(value: T): T => mapText(value, byKeyOrShape(unnamed));
 /**
  * `redact` for the parts of one recording. The same secret gets the same letter in all of them and another secret
  * another one: with a single mark for all, verification could not tell a script that sends the wrong secret.
- * `holds` is what was redacted before: its letters are taken.
+ * `holds` is what was redacted before: its letters are taken. A recording that arrives in parts, over more than one
+ * process, keeps `named` between them: the letter of each secret, under what `idOf` makes of it.
  */
-export function redactor(holds: unknown = null): <T>(value: T) => T {
-  const taken = new Set(Array.from((JSON.stringify(holds) ?? "").matchAll(MARK), ([, letter]) => letter));
-  const names = new Map<string, string>();
+export function redactor(holds: unknown = null, named: Record<string, string> = {}, idOf = (secret: string): string => secret): <T>(value: T) => T {
+  const taken = new Set([...Object.values(named), ...Array.from((JSON.stringify(holds) ?? "").matchAll(MARK), ([, letter]) => letter)]);
+  const known = new Map(Object.entries(named));
   let next = 0;
   const name = (secret: string): string => {
-    let mark = names.get(secret);
-    if (mark === undefined) {
+    const id = idOf(secret);
+    let letter = known.get(id);
+    if (letter === undefined) {
       while (taken.has(letters(next))) next++;
-      mark = `[redacted ${letters(next++)}]`;
-      names.set(secret, mark);
+      letter = letters(next++);
+      known.set(id, letter);
+      named[id] = letter;
     }
-    return mark;
+    return `[redacted ${letter}]`;
   };
   return (value) => mapText(value, byKeyOrShape(name));
 }

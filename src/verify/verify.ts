@@ -1,4 +1,4 @@
-import { canonical, sha256, signature, toJson } from "../canonical.js";
+import { canonical, redactor, sha256, signature, toJson } from "../canonical.js";
 import { capLimits, type Config } from "../config.js";
 import { completeTyped, effectHere, MISCALLED_HINT, type LlmRequest } from "../engine/runtime.js";
 import { ByroteError, serializeError } from "../errors.js";
@@ -168,7 +168,10 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
   // 5. A repair must survive the run that triggered it.
   if (options.regression) {
     const { run, steps } = options.regression;
-    const replayed = await attempt(() => pass(new Tape([...callsOf(steps), ...base.calls]), run.now, run.input));
+    // Its journal holds the real secrets, and a reason that quotes one would be stored and shown to a model.
+    const clean = redactor();
+    const seen = withStandIns({ ...base, calls: clean(callsOf(steps)), run: { id: run.id, input: clean(run.input), completedBy: null } }, traces.length);
+    const replayed = await attempt(() => pass(new Tape([...seen.calls, ...base.calls]), run.now, seen.run!.input));
     add({
       id: "regression", title: `gets through the run that failed (${run.id})`,
       status: "error" in replayed ? "fail" : "pass", detail: "error" in replayed ? replayed.error : `${replayed.writes.length} writes simulated`,

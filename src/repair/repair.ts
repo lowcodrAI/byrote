@@ -1,11 +1,10 @@
-import { canonical } from "../canonical.js";
+import { canonical, newId, redactor } from "../canonical.js";
 import { toolTypes } from "../compile/bundle.js";
 import { buildIsolated } from "../compile/isolated.js";
 import { compilePrompt, SYSTEM } from "../compile/compile.js";
 import { effectHere, schemaHash } from "../engine/runtime.js";
 import { ByroteError } from "../errors.js";
 import { addCost, ZERO_USAGE, type LlmProvider } from "../llm/provider.js";
-import { newId } from "../canonical.js";
 import { callsOf } from "../verify/verify.js";
 import type { ToolTransport } from "../mcp/transport.js";
 import { inferSchema, validate } from "../schema.js";
@@ -52,21 +51,26 @@ export async function repair(options: {
 
   const permissions = repinTools(before.envelope.permissions, options.transport, steps);
   // The run that failed becomes a recording: this proposal, and every version after it, must get through it.
+  const seen = await runRecording(store, run, steps, trace, permissions, options.transport);
+  // What the model is shown of the run has the letters its recording has, for a reason that verification gives names them.
+  const clean = redactor(seen);
+  const { tools, ...rest } = seen;
+  const made: Trace = { ...clean(rest), tools };
   let fromRun = recorded.find((each) => each.run?.id === run.id) ?? null;
   if (!fromRun) {
-    fromRun = await runRecording(store, run, steps, trace, permissions, options.transport);
+    fromRun = made;
     await store.saveTrace(fromRun);
   }
   const traces = [...recorded.filter((each) => each.id !== fromRun!.id), fromRun];
   const declarations = toolTypes(permissions);
   const evidence = `# What is wrong
 Version ${before.version} of this workflow fails: ${investigation.errorCode} at ${investigation.step}, ${investigation.count} time(s).
-${investigation.message}
+${clean(investigation.message)}
 
 # The run that failed
 clock: ${new Date(run.now).toISOString()}
-input: ${canonical(run.input)}
-${steps.map((step) => `${step.seq}. ${step.kind} ${step.name} ${canonical(step.input)} → ${step.status === "done" ? canonical(step.output).slice(0, 20_000) : `${step.status} ${canonical(step.error).slice(0, 20_000)}`}`).join("\n")}
+input: ${canonical(clean(run.input))}
+${clean(steps).map((step) => `${step.seq}. ${step.kind} ${step.name} ${canonical(step.input)} → ${step.status === "done" ? canonical(step.output).slice(0, 20_000) : `${step.status} ${canonical(step.error).slice(0, 20_000)}`}`).join("\n")}
 
 # The current module
 \`\`\`ts

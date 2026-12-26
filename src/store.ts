@@ -2,9 +2,13 @@ import { newId, sha256, canonical, signature } from "./canonical.js";
 import { openDb, type Db, type Row, type Sql, type SqlValue } from "./db/db.js";
 import { ByroteError, type SerializedError } from "./errors.js";
 import type { CodeFirstDraft, SendEntry } from "./record/code-first.js";
+import { cleanRecording } from "./record/file.js";
 import type {
   AgentCall, Approval, ApprovalKind, Attempt, Envelope, Investigation, Json, Run, RunFallback, RunStatus, Step, Trace, VerificationReport, WorkflowVersion,
 } from "./types.js";
+
+/** A platform's recording while its calls come in, one request each. `secrets`: the letter each secret has, under a keyed hash of it. */
+export type RecordingDraft = Trace & { secrets?: Record<string, string> };
 
 /** A code-first draft as it is kept: the draft, what happened to it, the journal of its send, and who is sending it until when. */
 export interface DraftRow {
@@ -45,7 +49,7 @@ export class Store {
 
   async saveTrace(trace: Trace): Promise<void> {
     await this.db.exec(`INSERT INTO br_traces (tenant_id, id, name, body, created_at) VALUES ($1, $2, $3, $4, $5)`, [
-      this.tenant, trace.id, trace.name, enc(trace), trace.startedAt,
+      this.tenant, trace.id, trace.name, enc(cleanRecording(trace)), trace.startedAt,
     ]);
   }
 
@@ -76,7 +80,7 @@ export class Store {
        WHERE r.tenant_id = $1 AND r.workflow = $2 ORDER BY r.added_at, t.created_at, t.id`,
       [this.tenant, workflow],
     );
-    if (rows.length) return rows.map((row) => dec<Trace>(row.body));
+    if (rows.length) return rows.map((row) => cleanRecording(dec<Trace>(row.body)));
     // Nothing joined yet: the active version's recordings, or else the first recording of the latest version.
     const active = await this.activeVersion(workflow);
     const latest = active ?? (await this.latestVersion(workflow));
@@ -92,7 +96,8 @@ export class Store {
       `SELECT body FROM br_traces WHERE tenant_id = $1 AND (id = $2 OR name = $2) ORDER BY created_at DESC LIMIT 1`,
       [this.tenant, ref],
     );
-    return row ? dec<Trace>(row.body) : null;
+    // Cleaned here too: until 0.4.0 a platform's recordings and a repair's were stored as they came.
+    return row ? cleanRecording(dec<Trace>(row.body)) : null;
   }
 
   // ── workflows & versions ──────────────────────────────────────────────────
@@ -691,25 +696,25 @@ export class Store {
     }
   }
 
-  async openRecording(draft: Trace): Promise<void> {
+  async openRecording(draft: RecordingDraft): Promise<void> {
     await this.db.exec(`INSERT INTO br_recordings (tenant_id, id, name, status, body, created_at) VALUES ($1, $2, $3, 'open', $4, $5)`, [
       this.tenant, draft.id, draft.name, enc(draft), draft.startedAt,
     ]);
   }
 
-  async getRecording(id: string): Promise<{ status: string; draft: Trace } | null> {
+  async getRecording(id: string): Promise<{ status: string; draft: RecordingDraft } | null> {
     const [row] = await this.db.query(`SELECT status, body FROM br_recordings WHERE tenant_id = $1 AND id = $2`, [this.tenant, id]);
-    return row ? { status: String(row.status), draft: dec<Trace>(row.body) } : null;
+    return row ? { status: String(row.status), draft: dec<RecordingDraft>(row.body) } : null;
   }
 
   /** Changes an open recording under a row lock, so calls posted at once all land. */
-  async updateRecording(id: string, change: (draft: Trace) => { status: "open" | "stopped" | "refused"; draft: Trace }): Promise<{ status: string; draft: Trace } | null> {
+  async updateRecording(id: string, change: (draft: RecordingDraft) => { status: "open" | "stopped" | "refused"; draft: RecordingDraft }): Promise<{ status: string; draft: RecordingDraft } | null> {
     return this.db.tx(async (sql) => {
       await sql.exec(`UPDATE br_recordings SET status = status WHERE tenant_id = $1 AND id = $2`, [this.tenant, id]);
       const [row] = await sql.query(`SELECT status, body FROM br_recordings WHERE tenant_id = $1 AND id = $2`, [this.tenant, id]);
       if (!row) return null;
-      if (row.status !== "open") return { status: String(row.status), draft: dec<Trace>(row.body) };
-      const next = change(dec<Trace>(row.body));
+      if (row.status !== "open") return { status: String(row.status), draft: dec<RecordingDraft>(row.body) };
+      const next = change(dec<RecordingDraft>(row.body));
       await sql.exec(`UPDATE br_recordings SET status = $3, body = $4 WHERE tenant_id = $1 AND id = $2`, [this.tenant, id, next.status, enc(next.draft)]);
       return next;
     });

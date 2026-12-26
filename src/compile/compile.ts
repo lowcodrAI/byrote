@@ -1,11 +1,11 @@
-import { canonical, MARK, redact } from "../canonical.js";
+import { canonical, MARK } from "../canonical.js";
 import type { Config } from "../config.js";
 import { schemaHash } from "../engine/runtime.js";
 import { ByroteError } from "../errors.js";
 import { addCost, addUsage, ZERO_USAGE, type LlmProvider } from "../llm/provider.js";
 import { inferSchema, validate } from "../schema.js";
 import type { Store } from "../store.js";
-import type { Envelope, Json, JsonSchema, PinnedTool, Trace, Trigger, Usage, VerificationReport, WorkflowVersion } from "../types.js";
+import type { Envelope, JsonSchema, PinnedTool, Trace, Trigger, Usage, VerificationReport, WorkflowVersion } from "../types.js";
 import { CONTEXT_TYPES, toolTypes } from "./bundle.js";
 import { buildIsolated } from "./isolated.js";
 
@@ -215,5 +215,3 @@ ${recordings.join("\n\n")}${feedback}`;
 }
 
 const clip = (text: string, max = 60_000): string => (text.length > max ? `${text.slice(0, max)}… [${text.length - max} characters omitted]` : text);
-
-export const cleanTrace = (trace: Trace): Trace => redact(trace as unknown as Json) as unknown as Trace;

@@ -101,6 +101,8 @@ A tenant's config lists where its tools come from:
 
 `POST /recordings/{id}/calls` takes `{ tool, args, output, duration_ms? }`, as the platform's agent made the call. Each call is checked against the tenant's catalog as it arrives. An unknown tool, or args that fail the tool's schema, fail the whole recording with `RECORDING_REFUSED`, rather than dropping the call. Verification builds its fixtures from the recording, so the recording must not hold what the catalog would refuse.
 
+Send each call as it was made, secrets included. byrote puts `[redacted A]` in place of a credential it knows by its shape or by the name of its field, with the same letter for the same secret in the whole recording, before it stores the call. `GET /traces/{id}` returns the redacted recording.
+
 ### Code-first
 
 `POST /code-first` takes `{ name, task, max_tries? }` and returns a job. The model is the tenant's, asked with `purpose: "agent"`. Each module it sends runs at once in the sandbox: reads go to the platform as usual, under the tenant's policy, and writes are held and answered with a sample of their output. A read the policy asks about is refused, as nobody is there to answer. The job's result is a draft (`schemas/code-first-draft.json`): the module, the held writes in order, the reads, and a status.

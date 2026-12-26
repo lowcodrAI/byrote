@@ -9,12 +9,12 @@ const text = { type: "string" };
 const object = (properties: Record<string, unknown>) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
 
 /** An account with two secrets, and a vault that wants one of them. */
-function vault(): World {
+function vault(password: object = text): World {
   const world = new World();
   (world.tools as unknown[]).push(
     { name: "crm.account", server: "crm", tool: "account", effect: "read", idempotent: false, inputSchema: object({}) },
     { name: "crm.rotate", server: "crm", tool: "rotate", effect: "write", idempotent: false, inputSchema: object({ id: text }) },
-    { name: "vault.save", server: "vault", tool: "save", effect: "write", idempotent: false, inputSchema: object({ id: text, credit: { type: "number" }, password: text }) },
+    { name: "vault.save", server: "vault", tool: "save", effect: "write", idempotent: false, inputSchema: object({ id: text, credit: { type: "number" }, password }) },
   );
   const others = world.answer.bind(world);
   world.answer = (name) =>
@@ -78,6 +78,18 @@ describe("a script that sends a secret", () => {
     await activate(bench, script("a.password"));
     expect(await runOnce(bench)).toMatchObject({ status: "completed" });
     expect(bench.world.writes.filter((call) => call.tool === "vault.save").map((call) => call.args)).toEqual([{ id: "acme", credit: 1234.5, password: "the-right-one" }]);
+  });
+
+  it("passes when the tool's schema wants more of a secret than a made-up one has, and other fields are still checked", async () => {
+    const strict = { type: "string", pattern: "^the-", maxLength: 13 };
+    bench = await open({ world: vault(strict), trace: (world) => cleaned(session(world)) });
+    await activate(bench, script("a.password"));
+    expect(await runOnce(bench)).toMatchObject({ status: "completed" });
+    await bench.project.close();
+    bench = await open({ world: vault(strict), trace: (world) => cleaned(session(world)) });
+    await addVersion(bench, script("a.password").replace("credit: a.credit", 'credit: "a lot" as unknown as number'));
+    const { report } = await bench.project.verify("sync", { live: false });
+    expect(report.checks.find((check) => check.id === "replay")!.detail).toContain("value.credit must be number");
   });
 
   it("fails with another one, and the reason shows marks only", async () => {

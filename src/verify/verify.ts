@@ -9,7 +9,7 @@ import { runSandboxed, StepFailure, type BridgeCall } from "../sandbox/host.js";
 import { validate } from "../schema.js";
 import { bundleHash } from "../store.js";
 import type { CheckResult, Json, Run, Step, Trace, TraceCall, VerificationReport, WorkflowVersion } from "../types.js";
-import { coverWrites, diffWrites, mutate, pathOf, recordedWrites, Tape, withMarks, withStandIns, type SimulatedWrite } from "./tape.js";
+import { coverWrites, diffWrites, isStandIn, mutate, pathOf, recordedWrites, Tape, withMarks, withStandIns, type SimulatedWrite } from "./tape.js";
 
 export interface VerifyOptions {
   version: WorkflowVersion;
@@ -82,7 +82,7 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
         const tool = pinned.get(call.name);
         // Only a call that the recording and the server both call a read is ever sent.
         const effect = opts.live ? effectHere(tool?.effect, server.get(call.name)) : tool?.effect ?? "write";
-        const invalid = tool && validate(tool.inputSchema, structuredClone(call.args));
+        const invalid = tool && validate(tool.inputSchema, structuredClone(call.args), isStandIn);
         if (invalid) throw new StepFailure(new ByroteError("TOOL_INPUT_INVALID", `${call.name}: ${invalid}`));
         const decision = authorize({ tool: call.name, args: call.args, effect }, policy);
         if (decision.effect === "deny") throw new StepFailure(new ByroteError("POLICY_DENIED", `${call.name} denied: ${decision.reason}`));

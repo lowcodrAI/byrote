@@ -53,6 +53,9 @@ export function withStandIns(trace: Trace, index: number): Trace {
   return { ...trace, calls: swap(trace.calls), ...(trace.run ? { run: { ...trace.run, input: swap(trace.run.input) } } : {}) };
 }
 
+/** A tool's schema may ask for more of a secret than a made-up one has: a prefix, a length. The tool took the real one. */
+export const isStandIn = (value: unknown): boolean => typeof value === "string" && value.search(STAND_IN) >= 0;
+
 /** Back to the marks, for what a person or a model reads. */
 export const withMarks = <T>(value: T): T => mapText(value, (text) => text.replace(STAND_IN, (_, letter?: string) => (letter ? `[redacted ${letter}]` : "[redacted]")));
 

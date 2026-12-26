@@ -1,19 +1,22 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Byrote } from "../byrote.js";
-import { newId, sha256, toJson } from "../canonical.js";
+import { DEEPEST, newId, sha256, toJson } from "../canonical.js";
 import { ByroteError, type ErrorCode, type SerializedError } from "../errors.js";
 import { ZERO_USAGE } from "../llm/provider.js";
-import { heldWrites, sendReport, type SendEntry } from "../record/code-first.js";
+import { cleanRecording, reasonWithout } from "../record/clean.js";
+import { heldWrites, sendReport, type CodeFirstDraft, type SendEntry } from "../record/code-first.js";
+import { deeperThan } from "../record/file.js";
 import { receipt, timeline } from "../report/report.js";
 import { unifiedDiff } from "../repair/repair.js";
 import { validate } from "../schema.js";
-import type { DraftRow, Store } from "../store.js";
+import type { DraftRow, RecordingBody, Store } from "../store.js";
 import type { Approval, Investigation, Json, Run, Step, Trace, Trigger, VerificationReport, WorkflowVersion } from "../types.js";
 import { assertTrigger } from "../triggers/check.js";
 import { checkSignature, hookPayload } from "../triggers/webhook.js";
 import { VERSION } from "../version.js";
 import { TENANT_ID, type Platform, type TenantSettings } from "./platform.js";
+import { Seal, Unopened } from "./seal.js";
 
 export interface ServerOptions {
   apiKey: string;
@@ -49,6 +52,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
   // The first check of a process prepares the validator itself: about 20 ms, on the thread every tenant shares.
   // The server spends them here, before it listens, and not in the middle of a tenant's request.
   validate({}, null);
+  const seal = new Seal(options.apiKey);
   const routes: Route[] = [];
   /** `approver`: the approver key may call this route. It may call no other. */
   const route = (method: string, path: string, handler: Handler, approver = false) => {
@@ -59,6 +63,24 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
   const project = (platform: Platform, request: Request) => platform.tenant(request.params.tenant!);
   const outputLimit = options.maxOutputBytes ?? MiB;
   const sendLeaseMs = options.sendLeaseMs ?? 60_000;
+  type Opening = (draft: RecordingBody, calls?: boolean) => Trace;
+  /** Changes an open recording. `open` unseals it: one sealed with another key can never be read again, so it is refused. */
+  const changeRecording = async (store: Store, { params }: Request, change: (draft: RecordingBody, open: Opening) => { status: "open" | "stopped" | "refused"; draft: RecordingBody }) => {
+    const open: Opening = (draft, calls) => ("sealed" in draft ? seal.open(params.tenant!, draft, calls) : draft);
+    let lost = false;
+    const updated = await store.updateRecording(params.id!, (draft) => {
+      try {
+        return change(draft, open);
+      } catch (error) {
+        if (!(error instanceof Unopened)) throw error;
+        lost = true;
+        return { status: "refused", draft: { ...blank(draft), finalText: KEY_CHANGED } };
+      }
+    });
+    if (!updated) throw new ByroteError("NOT_FOUND", `there is no recording ${params.id}`);
+    if (lost) throw new ByroteError("RECORDING_REFUSED", `recording ${params.id} was refused: ${KEY_CHANGED}`);
+    return updated;
+  };
 
   route("GET", "/v1/health", async () => ({ body: { ok: true, version: VERSION, protocol: 1 } }));
   route("PUT", "/v1/callback", async (platform, { body }) => {
@@ -79,11 +101,8 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
   route("POST", t("/recordings"), async (platform, request) => {
     const { name, task, actor } = (request.body ?? {}) as { name?: string; task?: string; actor?: string };
     if (!name || !/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new ByroteError("INPUT_INVALID", "name: lowercase letters, digits and dashes, starting with a letter");
-    const draft: Trace = {
-      id: newId("trc"), name, task: task ?? name, source: actor ? `platform:${actor}` : "platform", model: "platform",
-      startedAt: Date.now(), durationMs: 0, usage: ZERO_USAGE, costUsd: null, turns: 0, calls: [], tools: [], finalText: "",
-    };
-    await (await project(platform, request)).store.openRecording(draft);
+    const draft: Trace = { ...blank({ id: newId("trc"), name, startedAt: Date.now() }), task: task ?? name, ...(actor ? { source: `platform:${actor}` } : {}) };
+    await (await project(platform, request)).store.openRecording(seal.begin(request.params.tenant!, draft));
     return { status: 201, body: { id: draft.id, name } };
   });
   route("POST", t("/recordings/{id}/calls"), async (platform, request) => {
@@ -92,36 +111,44 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     const tool = (await byrote.tools()).tools().find((def) => def.name === call.tool);
     let refusal: string | null = null;
     if (!tool) refusal = `${call.tool} is not in this tenant's tool catalog`;
+    // As deep as it would be in the recording's file, which byrote import has to read.
+    else if (deeperThan({ calls: [{ args: call.args, output: call.output }] }, DEEPEST)) refusal = `a call of ${tool.name} nests its values more than ${DEEPEST} deep`;
     else {
       const invalid = validate(tool.inputSchema, toJson(call.args ?? {}));
       if (invalid) refusal = `the args of ${tool.name} do not match its schema: ${invalid}`;
       else if (Buffer.byteLength(JSON.stringify(call.output ?? null)) > outputLimit) refusal = `the output of ${tool.name} is larger than ${outputLimit} bytes`;
     }
-    const updated = await byrote.store.updateRecording(request.params.id!, (draft) => {
-      if (refusal) return { status: "refused", draft: { ...draft, finalText: refusal } };
-      draft.calls.push({
-        seq: draft.calls.length, tool: tool!.name, effect: tool!.effect, args: toJson(call.args ?? {}),
+    let seq = 0;
+    const updated = await changeRecording(byrote.store, request, (draft, open) => {
+      if (refusal) {
+        // The call that is refused is not in the recording, and the reason may quote it.
+        return { status: "refused", draft: cleanRecording({ ...open(draft), finalText: refusal }, call.args, call.output) };
+      }
+      const sealed = "sealed" in draft ? draft : seal.begin(request.params.tenant!, draft);
+      open(sealed, false);
+      seq = sealed.sealed.length - 1;
+      seal.add(request.params.tenant!, sealed, {
+        seq, tool: tool!.name, effect: tool!.effect, args: toJson(call.args ?? {}),
         ...(call.error !== undefined ? { error: String(call.error) } : { output: toJson(call.output ?? null) }),
         startedAt: Date.now() - draft.startedAt, durationMs: Number(call.duration_ms ?? 0),
       });
-      return { status: "open", draft };
+      return { status: "open", draft: sealed };
     });
-    if (!updated) throw new ByroteError("NOT_FOUND", `there is no recording ${request.params.id}`);
-    if (refusal || updated.status === "refused") throw new ByroteError("RECORDING_REFUSED", refusal ?? `recording ${request.params.id} was refused: ${updated.draft.finalText}`);
+    if (refusal || updated.status === "refused") throw new ByroteError("RECORDING_REFUSED", refusal ?? `recording ${request.params.id} was refused: ${(updated.draft as Trace).finalText}`);
     if (updated.status !== "open") throw new ByroteError("STATE", `recording ${request.params.id} is ${updated.status}`);
-    return { status: 201, body: { seq: updated.draft.calls.length - 1 } };
+    return { status: 201, body: { seq } };
   });
   route("POST", t("/recordings/{id}/stop"), async (platform, request) => {
     const byrote = await project(platform, request);
     const catalog = (await byrote.tools()).tools();
     const { result } = (request.body ?? {}) as { result?: string };
     let trace: Trace | null = null;
-    const updated = await byrote.store.updateRecording(request.params.id!, (draft) => {
-      const used = new Set(draft.calls.map((call) => call.tool));
-      trace = { ...draft, durationMs: Date.now() - draft.startedAt, finalText: result ?? "", tools: catalog.filter((tool) => used.has(tool.name)) };
+    const updated = await changeRecording(byrote.store, request, (draft, open) => {
+      const whole = open(draft);
+      const used = new Set(whole.calls.map((call) => call.tool));
+      trace = cleanRecording({ ...whole, durationMs: Date.now() - draft.startedAt, finalText: result ?? "", tools: catalog.filter((tool) => used.has(tool.name)) });
       return { status: "stopped", draft: trace };
     });
-    if (!updated) throw new ByroteError("NOT_FOUND", `there is no recording ${request.params.id}`);
     if (!trace) throw new ByroteError("STATE", `recording ${request.params.id} is ${updated.status}`);
     const finished = trace as Trace;
     if (!finished.calls.some((call) => call.error === undefined)) throw new ByroteError("RECORDING_REFUSED", "the recording has no successful tool call, so there is nothing to compile");
@@ -202,7 +229,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
       } catch (error) {
         // Only a failure while sending leaves the draft failed, with what went out. It is never sent again.
         await store.changeDraft(id, "sending", (row) => ({ status: "failed", row: { ...row, outcome: failedOutcome(row, by, (error as Error).message), lease: null } }), holder);
-        throw error;
+        throw withoutSecrets(error as Error, found.draft);
       } finally {
         clearInterval(renew);
       }
@@ -217,7 +244,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     if (!(await byrote.store.changeDraft(id, "held", (row) => ({ status: "refused", row: { ...row, outcome: { by: by ?? null } } })))) {
       throw new ByroteError("STATE", `draft ${id} is ${(await byrote.store.getDraft(id))?.status ?? found.status}, not held`);
     }
-    return { body: draftOut(id, "refused", { ...found, outcome: { by: by ?? null } }) };
+    return { body: draftOut(id, "refused", (await byrote.store.getDraft(id))!) };
   }, APPROVER);
 
   // ── compile and verify, as jobs ──
@@ -406,6 +433,16 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     void handle(platform, routes, options, req, res);
   });
 }
+
+const KEY_CHANGED = "it was begun under another BYROTE_API_KEY and cannot be read with the one this server has now. Record it again";
+
+const blank = ({ id, name, startedAt }: Pick<Trace, "id" | "name" | "startedAt">): Trace => ({
+  id, name, task: name, source: "platform", model: "platform", startedAt, durationMs: 0, usage: ZERO_USAGE, costUsd: null, turns: 0, calls: [], tools: [], finalText: "",
+});
+
+/** The reason a send stopped, for its job, which is kept: a tool may have quoted what it was sent. */
+const withoutSecrets = (error: Error, draft: CodeFirstDraft): ByroteError =>
+  new ByroteError(error instanceof ByroteError ? error.code : "STATE", reasonWithout(error.message, draft.steps, draft.output));
 
 async function handle(platform: Platform, routes: Route[], options: ServerOptions, req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {

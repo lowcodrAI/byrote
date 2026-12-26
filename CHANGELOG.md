@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Before you upgrade
+
+- A recording made with 0.4.0 or earlier has the same `[redacted]` for every secret, so verification cannot tell one from another in it. If a task passes a password or a key from one tool to another, record it again.
+- A script that makes a new value out of a secret, such as `Basic` and the base64 of a name and a password, or one part of a cookie, cannot be verified, and neither can one that decides on what a field with a secret's name says, such as `authorization: "approved"`. With a platform's recordings they could, since those held the real values. A version that is active keeps running, and a new compile or a repair of that workflow fails.
+- What an older version stored stays in the database as it was. A recording in `br_traces` is redacted each time it is read, and a code-first draft that is over too. The rows themselves, those of `br_recordings` and the messages in `br_investigations` are not rewritten. If someone who should not have them can read the database, change the secrets that a platform's recordings and failed runs held.
+- Let open platform recordings end before you change `BYROTE_API_KEY`. One that was begun under another key is refused, and has to be recorded again.
+
+### Security
+
+Both are in 0.4.0 and earlier.
+
+- A recording that a platform sent through the API (`POST /recordings/{id}/calls`), and the one a repair makes of a failed run, were stored with the passwords and keys their calls held. `GET /traces/{id}` and `byrote export` gave them back, and the model that compiled or repaired the workflow was sent them. The threat model said that no recording holds any. Every recording is now redacted in one place, as a whole, before it is stored. While a platform's recording is open, its calls are stored encrypted (AES-256-GCM, with a key made from `BYROTE_API_KEY`).
+- Verification passed a script that sent the wrong secret, or the text `[redacted]` in place of one, and a run then sent it. Each secret of a recording now has its own letter, `[redacted A]`, and verification replays the recording with a made-up secret at each, new every time. In a sentence it compares which secrets are there; two that changed places pass with a warning that shows both texts.
+
+### Changed
+
+- A secret that byrote knows from the name of its field is also taken out of every other text of the recording that quotes it, in an earlier call or a later one, when it has 8 to 4,096 characters, a letter, and something that is neither a letter nor a space. One that is known only by its looks, such as `Bearer` and a token, is taken out where it stands.
+- `Bearer`, `Basic` or `Token` before a credential stays in the recording, so a script that puts it before a token it read can be verified.
+- A call is denied when a field whose name sounds like a secret, such as `password`, `token` or `authorization`, holds a mark and at most one word before it, in a run as while recording. An agent that records over MCP is shown marks where byrote knows a secret, and could send that text for real. A workflow that copies a value which its source had masked as `[redacted]` into such a field is stopped too.
+- The message of an investigation, the prompts of a repair, the reason a code-first job failed, and a code-first draft once it is sent, refused or failed no longer hold the secrets of the run or the draft that byrote knows, short passwords included.
+- `POST /recordings/{id}/calls` refuses the recording when a call nests its values more than 200 deep, as `byrote import` does.
+- Some scripts that verified no longer do: one that looks for the text `[redacted]` in its data, since the replay has a made-up secret there, and one that looks inside a value which quotes a password, such as the campaign `Summer-2026 sale` next to the password `Summer-2026`.
+- Library: `Recorder.calls` is a redacted copy of the calls so far, and `trace()` the recording.
+
 ## 0.4.0, 2026-12-25
 
 ### Before you upgrade

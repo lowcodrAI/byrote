@@ -95,11 +95,13 @@ A tenant's config lists where its tools come from:
 - `callback`: the platform's `tools.list` and `tool.call`.
 - `mcp`: MCP servers, by HTTP URL only when they are set through the API. A stdio server is a command line, so it stays in the operator's config file.
   - URLs that resolve to private, loopback, link-local or metadata addresses are refused, unless the operator allows them. The check runs when the config is saved, and again on every connection, against the address the socket connects to: a name cannot pass the first check and rebind later.
-  - Headers set through the API are secrets: `GET /config` never returns them, and they are encrypted at rest with `BYROTE_SECRET_KEY`. Without that key, the API refuses headers, and the callback is the way to send credentials.
+  - Only a URL can be set through the API. A server that needs a header or a key is refused there: send credentials through the callback.
 
 ## Recording
 
-`POST /recordings/{id}/calls` takes `{ tool, args, output, duration_ms? }`, as the platform's agent made the call. Each call is checked against the tenant's catalog as it arrives. An unknown tool, or args that fail the tool's schema, fail the whole recording with `RECORDING_REFUSED`, rather than dropping the call. Verification builds its fixtures from the recording, so the recording must not hold what the catalog would refuse.
+`POST /recordings/{id}/calls` takes `{ tool, args, output, duration_ms? }`, as the platform's agent made the call. Each call is checked against the tenant's catalog as it arrives. An unknown tool, or args that fail the tool's schema, fail the whole recording with `RECORDING_REFUSED`, rather than dropping the call, and so does a call that nests its values more than 200 deep. Verification builds its fixtures from the recording, so the recording must not hold what the catalog would refuse.
+
+Send each call as it was made, secrets included. Until `/stop`, byrote stores the calls encrypted, with a key made from `BYROTE_API_KEY`. At `/stop` it puts `[redacted A]` in place of each credential that it knows by its shape or by the name of its field, with the same letter for the same secret in the whole recording, and stores the result. `GET /traces/{id}` returns that. A recording that was begun under another `BYROTE_API_KEY` cannot be read any more: its next call, or its `/stop`, is answered with `RECORDING_REFUSED`, and it has to be recorded again. One that is never stopped stays in the database, encrypted.
 
 ### Code-first
 

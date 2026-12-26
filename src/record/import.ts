@@ -1,8 +1,9 @@
-import { newId, redact, toJson } from "../canonical.js";
+import { newId, toJson } from "../canonical.js";
 import { ByroteError } from "../errors.js";
 import { addUsage, ZERO_USAGE } from "../llm/provider.js";
 import { normalizeResult } from "../mcp/transport.js";
 import type { Json, ToolDef, Trace, TraceCall, Usage } from "../types.js";
+import { cleanRecording } from "./clean.js";
 
 /**
  * Turns a session an agent already had into a recording, without running it again.
@@ -161,20 +162,20 @@ export function sessionTrace(session: Session, tools: ToolDef[], options: { name
       result = { error: (error as Error).message };
     }
     return {
-      seq, tool: tool.name, effect: tool.effect, args: redact(call.args), startedAt: call.startedAt,
-      durationMs: Math.max(0, call.endedAt - call.startedAt), ...redact(result),
+      seq, tool: tool.name, effect: tool.effect, args: call.args, startedAt: call.startedAt,
+      durationMs: Math.max(0, call.endedAt - call.startedAt), ...result,
     };
   });
   const task = options.task ?? session.task;
   if (!task.trim()) refuse("the session has no first message to use as the task. Give one with --task");
   return {
     dropped,
-    trace: {
-      id: newId("trc"), name: options.name, task: redact(task), source: `import:${session.format}`, model: session.model,
+    trace: cleanRecording({
+      id: newId("trc"), name: options.name, task, source: `import:${session.format}`, model: session.model,
       startedAt: session.startedAt, durationMs: session.durationMs, usage: session.usage,
       // The file has tokens but no price. A list-price figure would be an estimate, so none is given.
-      costUsd: null, turns: session.turns, finalText: redact(session.finalText), calls,
+      costUsd: null, turns: session.turns, finalText: session.finalText, calls,
       tools: tools.filter((tool) => calls.some((call) => call.tool === tool.name)),
-    },
+    }),
   };
 }

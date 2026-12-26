@@ -119,8 +119,11 @@ function prepare(schema: JsonSchema): ValidateFunction | string {
   }
 }
 
-/** Null when valid, else a readable reason. Fills in defaults on `value`. It does not throw, whatever the schema. */
-export function validate(schema: JsonSchema, value: unknown): string | null {
+/**
+ * Null when valid, else a readable reason. Fills in defaults on `value`. It does not throw, whatever the schema.
+ * What is wrong with a value that `except` takes is not a reason.
+ */
+export function validate(schema: JsonSchema, value: unknown, except?: (value: unknown) => boolean): string | null {
   if ((schema as unknown) === true) return null;
   if (typeof schema !== "object" || schema === null || Array.isArray(schema)) return `${UNCHECKED}: ${schema == null ? "it has no schema" : "its schema is not a JSON Schema: it is not an object"}`;
   let check = prepared.get(schema);
@@ -138,7 +141,9 @@ export function validate(schema: JsonSchema, value: unknown): string | null {
   if (tooSlow.has(schema)) return slow;
   const run = check;
   try {
-    return timed(CHECK_MS, () => run(value)) ? null : explain(check.errors ?? []);
+    if (timed(CHECK_MS, () => run(value))) return null;
+    const errors = (check.errors ?? []).filter((error) => !except?.(valueAt(value, error.instancePath)));
+    return errors.length ? explain(errors) : null;
   } catch (error) {
     // V8 builds a pattern's RegExp on first use: one within every limit can still be too large for it, and throw here.
     if (!(error instanceof OutOfTime)) return `${UNCHECKED}: its schema cannot be run: ${String((error as Error)?.message).slice(0, 300)}`;
@@ -146,6 +151,10 @@ export function validate(schema: JsonSchema, value: unknown): string | null {
     return slow;
   }
 }
+
+/** What a JSON pointer points at. */
+const valueAt = (value: unknown, pointer: string): unknown => pointer.split("/").slice(1).reduce<unknown>(
+  (node, key) => (node as Record<string, unknown> | undefined)?.[key.replace(/~1/g, "/").replace(/~0/g, "~")], value);
 
 /** One line per kind of problem: fourteen rows with the same fault are one fault. */
 function explain(errors: ErrorObject[]): string {

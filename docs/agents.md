@@ -95,7 +95,7 @@ It refuses, rather than guess, when:
 - the session used tools byrote cannot replay, such as the shell or file edits. If they did not matter to the task, pass `--allow-other-tools` and they are left out,
 - a subagent made calls, or a server in the session is not in your config.
 
-Secrets are redacted before anything is stored. The file has token counts but no price, so the receipt shows the cost as not reported. The task is the session's first message; pass `--task` if that was not it.
+Credentials that byrote knows by their shape or the name of their field are redacted before anything is stored. The file has token counts but no price, so the receipt shows the cost as not reported. The task is the session's first message; pass `--task` if that was not it.
 
 Codex sessions cannot be imported: Codex calls MCP tools from code it writes, and its session file keeps that code and what it printed, not each call and its result. Record those with `byrote record --agent codex`.
 

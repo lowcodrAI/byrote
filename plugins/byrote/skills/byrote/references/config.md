@@ -18,7 +18,7 @@
 }
 ```
 
-- `${VAR}` is read from the environment. Secrets never enter a recording: they are redacted before anything is stored.
+- `${VAR}` is read from the environment. byrote takes the credentials it knows, by their shape or the name of their field, out of a recording before it is stored. Read a recording before you share it.
 - When several rules match, the strictest wins: deny, then ask, then allow. A write no rule matches asks; a read is allowed.
 - `args` maps a dotted path to a value or a matcher: `equals`, `in`, `matches`, `lt`, `lte`, `gt`, `gte`.
 - `ask` becomes a durable pause in a run: `byrote approve <approval>` sends that one write.

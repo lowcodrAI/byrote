@@ -162,19 +162,20 @@ export function sessionTrace(session: Session, tools: ToolDef[], options: { name
       result = { error: (error as Error).message };
     }
     return {
-      seq, tool: tool.name, effect: tool.effect, args: redact(call.args), startedAt: call.startedAt,
-      durationMs: Math.max(0, call.endedAt - call.startedAt), ...redact(result),
+      seq, tool: tool.name, effect: tool.effect, args: redact.raw(call.args), startedAt: call.startedAt,
+      durationMs: Math.max(0, call.endedAt - call.startedAt), ...redact.raw(result),
     };
   });
   const task = options.task ?? session.task;
+  const said = redact.raw({ task, finalText: session.finalText });
   if (!task.trim()) refuse("the session has no first message to use as the task. Give one with --task");
   return {
     dropped,
     trace: {
-      id: newId("trc"), name: options.name, task: redact(task), source: `import:${session.format}`, model: session.model,
+      id: newId("trc"), name: options.name, task: said.task, source: `import:${session.format}`, model: session.model,
       startedAt: session.startedAt, durationMs: session.durationMs, usage: session.usage,
       // The file has tokens but no price. A list-price figure would be an estimate, so none is given.
-      costUsd: null, turns: session.turns, finalText: redact(session.finalText), calls,
+      costUsd: null, turns: session.turns, finalText: said.finalText, calls: redact.stored(calls),
       tools: tools.filter((tool) => calls.some((call) => call.tool === tool.name)),
     },
   };

@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Fixed: verification passed a script that sent the wrong secret, or the text `[redacted]` in place of one, and a run then sent it. It affects 0.4.0 and earlier, for a task whose tool takes a password or a key as an argument. A recording had the same `[redacted]` for every secret. Each one now has its own letter, `[redacted A]`, and verification replays the recording with a made-up secret at each. In a recording made earlier the secrets still look alike: record such a task again.
-- A call is denied when a field such as `password` or `api_key` holds the text byrote puts in place of a secret, in a run as while recording. An agent that records over MCP is not shown secrets, and could send that text for real.
+- Fixed: verification passed a script that sent the wrong secret, or the text `[redacted]` in place of one, and a run then sent it, in a field of its own or in a sentence. It affects 0.4.0 and earlier, for a task that passes a password or a key from one tool to another. A recording had the same `[redacted]` for every secret. Each one now has its own letter, `[redacted A]`, and verification replays the recording with a made-up secret at each, new every time. In a recording made earlier the secrets still look alike: record such a task again. A script that looks for the text `[redacted]` in its data no longer verifies, since the replay has a made-up secret there.
+- A call is denied when a field whose name sounds like a secret, such as `password`, `token` or `authorization`, holds the text byrote puts in place of one, in a run as while recording. An agent that records over MCP is not shown secrets, and could send that text for real.
+- A script that sends `Bearer` and a token it read can be verified: the recording keeps the word and redacts the token. A secret that byrote knows from its field is also taken out of the other texts of the recording that quote it, when it has eight characters or more and is not plain letters.
 
 ## 0.4.0, 2026-12-25
 

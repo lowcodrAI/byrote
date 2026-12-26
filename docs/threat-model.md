@@ -40,7 +40,7 @@ Trusted: your config file, your database, the machine byrote runs on, and the MC
 | A repair asks for more power | A repair can never add a tool, and it cannot turn a tool that writes into one that reads | `test/repair.test.ts`, `test/effect-from-server.test.ts` |
 | A forged or replayed webhook | HMAC over timestamp and body, a five-minute window, and a dedupe key | `test/triggers.test.ts` |
 | Secrets end up in a recording | Known credential shapes and field names are redacted before anything is stored, in a recording made here and in a file that is imported | `test/units.test.ts`, `test/recording-file.test.ts` |
-| A script sends the wrong secret, or the mark that a recording has in place of one | Each secret of a recording gets its own letter, and verification replays the recording with a made-up secret at each. A call whose secret field holds a mark is denied, in a run and while recording | `test/secrets.test.ts` |
+| A script sends the wrong secret, or the mark that a recording has in place of one | Each secret of a recording gets its own letter, and so does a mark that a tool returned. Verification replays the recording with a made-up secret at each, new every time, and compares them in sentences too. A call whose secret field holds a mark is denied, in a run and while recording. A script written to tell a replay from a run, by the look of a secret for instance, can still act differently in the run: read it before you approve it | `test/secrets.test.ts` |
 | An agent approves its own work over MCP | No MCP tool approves, rejects, activates, exposes or edits the policy | `test/toolbox.test.ts` |
 
 ## Prompt injection

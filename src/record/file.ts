@@ -81,5 +81,5 @@ export function readRecordingFile(text: string): Trace | null {
  */
 export function redactRecording(trace: Trace): Trace {
   const { tools, ...rest } = trace;
-  return { ...redactor(rest)(rest), tools: redactText(tools) };
+  return { ...redactor().stored(rest), tools: redactText(tools) };
 }

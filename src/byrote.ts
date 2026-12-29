@@ -207,12 +207,12 @@ export class Byrote {
     return { name, ids: this.withinLimits(name, [...(options.only ? [] : await this.store.recordingSizes(name)), ...given]) };
   }
 
-  private withinLimits(workflow: string, recordings: { id: string; bytes: number }[]): string[] {
+  private withinLimits(workflow: string, recordings: { id: string; bytes: number }[], advice = `Name fewer, drop some of the workflow's recordings, or compile with "only", which leaves its earlier ones out`): string[] {
     const sizes = new Map(recordings.map(({ id, bytes }) => [id, bytes]));
     const bytes = [...sizes.values()].reduce((sum, each) => sum + each, 0);
     const { count: most, bytes: mostBytes } = this.options.recordingLimits ?? { count: Infinity, bytes: Infinity };
     const over = sizes.size > most ? `${sizes.size} recordings, and the limit is ${most}` : bytes > mostBytes ? `${bytes} bytes of recordings, and the limit is ${mostBytes}` : null;
-    if (over) throw new ByroteError("TOO_LARGE", `for ${workflow} this would read ${over}. Name fewer, drop some of the workflow's recordings, or compile with "only", which leaves its earlier ones out`);
+    if (over) throw new ByroteError("TOO_LARGE", `for ${workflow} this would read ${over}. ${advice}`);
     return [...sizes.keys()];
   }
 
@@ -271,8 +271,7 @@ export class Byrote {
   }
 
   async repair(investigationId: string, onProgress?: (message: string) => void, options: { addRun?: boolean } = {}): Promise<Repair & { approvalId: string }> {
-    const found = await this.store.getInvestigation(investigationId);
-    if (found) this.withinLimits(found.workflow, await this.store.recordingSizes(found.workflow));
+    await this.repairsFrom(investigationId);
     const result = await repair({
       store: this.store, investigationId, provider: await this.provider("compile"), transport: await this.tools(),
       verify: async (version, traces) => this.save(version, await verify({ version, traces, config: this.config, llm: () => this.provider("step") })),
@@ -281,6 +280,12 @@ export class Byrote {
     });
     if (options.addRun !== false) await this.keepRecordings(result.version.workflow, result.version.traceIds);
     return { ...result, approvalId: await this.requestActivation(result.version, result.report) };
+  }
+
+  /** What `repair` would read: the workflow's recordings. Only their sizes are looked at, so a platform can refuse before it takes the request on. */
+  async repairsFrom(investigationId: string): Promise<void> {
+    const found = await this.store.getInvestigation(investigationId);
+    if (found) this.withinLimits(found.workflow, await this.store.recordingSizes(found.workflow), "Drop some of the workflow's recordings, or raise the limit");
   }
 
   async worker(onEvent?: (event: WorkerEvent) => void): Promise<Worker> {

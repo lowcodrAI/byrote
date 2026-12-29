@@ -421,6 +421,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
   route("POST", t("/investigations/{id}/repair"), async (platform, request) => {
     const byrote = await project(platform, request);
     if (!(await byrote.store.getInvestigation(request.params.id!))) throw new ByroteError("NOT_FOUND", `there is no investigation ${request.params.id}`);
+    await byrote.repairsFrom(request.params.id!);
     return job(byrote, "repair", { investigation_id: request.params.id! }, async () => {
       const result = await byrote.repair(request.params.id!);
       return { version: result.version.version, verification: result.report.status, approval_id: result.approvalId };

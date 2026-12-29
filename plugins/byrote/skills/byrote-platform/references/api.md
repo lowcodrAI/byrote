@@ -12,7 +12,7 @@
 | `GET /approvals?status=`, `POST /approvals/{id}/decide` | Each approval carries the verification report and the diff |
 | `POST /workflows/{name}/runs` | `{ input, dedupe_key?, actor? }` |
 | `GET` `PUT` `DELETE` `/workflows/{name}/trigger` | Manual, cron, poll or webhook |
-| `GET /investigations`, `POST /investigations/{id}/repair` | Repair is a job; its proposal goes through approvals |
+| `GET /investigations`, `POST /investigations/{id}/repair` | Repair is a job; its proposal goes through approvals. 413 `TOO_LARGE` when the workflow holds too many recordings: drop some |
 | `GET /runs/{id}/timeline`, `GET /workflows/{name}/receipt` | |
 
 With the TypeScript SDK:

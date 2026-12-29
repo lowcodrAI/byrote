@@ -329,7 +329,7 @@ paths:
       - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
       - { name: id, in: path, required: true, schema: { type: string } }
     post:
-      summary: 'A job: a model proposes a patched version, which goes through approvals'
+      summary: 'A job: a model proposes a patched version, which goes through approvals. 413, code TOO_LARGE, when the workflow holds too many recordings or too many bytes of them'
       responses:
         '202': { description: OK, content: { application/json: { schema: { type: object, required: [job_id, status], properties: { job_id: { type: string }, status: { const: running } } } } } }
         default: { $ref: '#/components/responses/Problem' }

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Store } from "../src/store.js";
 import type { Trace } from "../src/types.js";
 import { DATABASES, open, SOURCE, stubProvider } from "./helpers.js";
-import { onboard, rig, unique, type Rig } from "./platform-rig.js";
+import { onboard, rig, runToEnd, unique, type Rig } from "./platform-rig.js";
 
 afterEach(() => void vi.restoreAllMocks());
 
@@ -97,6 +97,24 @@ describe.each(DATABASES)("what one compile reads, on %s", (database) => {
     const listed = await r.api("GET", `/v1/tenants/${t}/workflows/${WORKFLOW}/recordings`);
     expect(listed.body.items).toHaveLength(3);
     expect(listed.body.items[0]).toMatchObject({ writes: 2, run_id: null });
+  });
+
+  it("answers a repair past the limit with the 413 itself, and starts no job", async () => {
+    const { r, t, reads } = await setUp({ count: 2, bytes: 1 << 20 });
+    const { store } = await r.platform.tenant(t);
+    const ids = await copies(r, t, 3);
+    await store.addRecordings(WORKFLOW, ids);
+    r.sim.intercept = (call) => (call.tenant === t && call.tool === "sheet.append" ? { error: { message: "the sheet is full" } } : undefined);
+    await runToEnd(r, t);
+    const [investigation] = (await r.api("GET", `/v1/tenants/${t}/investigations`)).body.items;
+    const repair = () => r.api("POST", `/v1/tenants/${t}/investigations/${investigation.id}/repair`, {});
+    reads.mockClear();
+    expect(await repair()).toMatchObject({ status: 413, body: { code: "TOO_LARGE", detail: expect.stringContaining("3 recordings, and the limit is 2. Drop some") } });
+    expect(await r.platform.db.query(`SELECT id FROM br_jobs WHERE tenant_id = $1 AND kind = 'repair'`, [t])).toHaveLength(0);
+    expect(reads).not.toHaveBeenCalled();
+    // At the limit, not past it.
+    expect((await r.api("DELETE", `/v1/tenants/${t}/workflows/${WORKFLOW}/recordings/${ids[0]}`)).status).toBeLessThan(300);
+    expect((await repair()).status).toBe(202);
   });
 
   it("lets others have a turn between two recordings", async () => {

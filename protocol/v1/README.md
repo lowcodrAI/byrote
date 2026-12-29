@@ -10,7 +10,7 @@ The contract is [`openapi.yaml`](openapi.yaml) and the JSON Schemas in [`schemas
 - **Tenants.** Paths are `/v1/tenants/{tenant}/…`. A tenant id is opaque, matches `^[A-Za-z0-9_-]{1,64}$`, and comes into being on first use.
 - **Errors.** `application/problem+json` (RFC 9457), with a stable `code` from byrote's error codes. An id that belongs to another tenant is a 404, never a 403.
 - **Lists.** `?cursor=&limit=` returns `{ items, next_cursor }`. `limit` is a whole number, kept between 1 and 500, and 50 when left out; anything else is a 400.
-- **Sizes.** Request bodies and recorded tool outputs have limits, set in `limits`. One compile reads so many recordings at most, the workflow's earlier ones among them, and so many bytes of them. Over a limit, the answer is a 413 with code `TOO_LARGE`.
+- **Sizes.** Request bodies and recorded tool outputs have limits, set in `limits`. One compile or repair reads so many recordings at most, the workflow's earlier ones among them, and so many bytes of them. Over a limit, the answer is a 413 with code `TOO_LARGE`.
 
 Endpoints, relative to `/v1/tenants/{tenant}`:
 

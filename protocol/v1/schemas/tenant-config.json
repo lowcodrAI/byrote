@@ -110,7 +110,7 @@
       ]
     },
     "on_failure": {
-      "description": "When a workflow's script fails (OUTPUT_DRIFT, SCRIPT_ERROR, or a TOOL_ERROR that is not auth): fail the run, or let an agent finish it with the version's tools under the same policy. One value for every workflow, or an object of workflow names, '*' for the rest. Default fail.",
+      "description": "When a workflow's script fails (OUTPUT_DRIFT, OUTPUT_UNCHECKED, SCRIPT_ERROR, or a TOOL_ERROR that is not auth): fail the run, or let an agent finish it with the version's tools under the same policy. One value for every workflow, or an object of workflow names, '*' for the rest. Default fail.",
       "oneOf": [
         {
           "enum": [

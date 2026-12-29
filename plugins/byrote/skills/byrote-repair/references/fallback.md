@@ -4,7 +4,7 @@
 { "onFailure": { "*": "fail", "payouts-to-sheet": "agent" } }
 ```
 
-When the script stops with `OUTPUT_DRIFT`, `SCRIPT_ERROR` or `TOOL_ERROR`, an agent finishes the run. It gets the task, the input, the script, the journal so far and the failure, and only the tools the version was granted. The policy applies to each call; a write that needs approval is refused, not asked.
+When the script stops with `OUTPUT_DRIFT`, `OUTPUT_UNCHECKED`, `SCRIPT_ERROR` or `TOOL_ERROR`, an agent finishes the run. It gets the task, the input, the script, the journal so far and the failure, and only the tools the version was granted. The policy applies to each call; a write that needs approval is refused, not asked.
 
 - Each agent call is journaled. A crash resumes without repeating a finished write.
 - Writes the script already made are answered from the journal when the agent asks for the same tool with the same arguments.

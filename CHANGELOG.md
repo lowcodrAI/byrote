@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- On a busy machine a healthy run could fail with `OUTPUT_DRIFT`, though the tool had answered as always. The time limits on a JSON Schema (250 ms) and on a pattern in a policy (100 ms) were read from the clock, which runs on while other programs have the processor. They now count processor time. A check that was cut off before it had its share starts over with more time, up to four times in all, and a check that uses its share is still stopped, at the same moment as before when the machine is not busy. A schema or a pattern that was cut off only because the machine was busy is no longer refused until the process ends.
+
+### Changed
+
+- A read whose answer could not be checked, because the check ran out of time for instance, ends the run with a new code, `OUTPUT_UNCHECKED`, and no longer with `OUTPUT_DRIFT`. If you act on `OUTPUT_DRIFT`, look at whether you want both. The agent fallback takes over after either. For a write nothing changes: its answer is not checked, and a write that was made counts as made.
+
 ## 0.5.0, 2026-12-27
 
 ### Before you upgrade

@@ -7,6 +7,7 @@ import {
 } from "./api.js";
 import { buildModule, toolTypes } from "../src/compile/bundle.js";
 import { DEFAULT_LIMITS } from "../src/config.js";
+import type { PinnedTool } from "../src/types.js";
 
 export const PG = process.env.BYROTE_TEST_DATABASE_URL;
 /** Every suite that touches storage runs on SQLite, and on Postgres when one is available. */
@@ -95,8 +96,9 @@ export async function open(options: {
   return { world, project, trace };
 }
 
-export async function addVersion(bench: Bench, source = SOURCE, options: { trigger?: Trigger; workflow?: string } = {}): Promise<WorkflowVersion> {
+export async function addVersion(bench: Bench, source = SOURCE, options: { trigger?: Trigger; workflow?: string; pin?: (tools: PinnedTool[]) => void } = {}): Promise<WorkflowVersion> {
   const permissions = pinTools(bench.trace);
+  options.pin?.(permissions);
   const built = buildModule(source, toolTypes(permissions));
   if (!built.module) throw new Error(built.problems.join("\n"));
   return bench.project.store.createVersion({
@@ -109,7 +111,7 @@ export async function addVersion(bench: Bench, source = SOURCE, options: { trigg
 }
 
 /** Through the front door: verified against the recording, then approved by a named person. */
-export async function activate(bench: Bench, source = SOURCE, options: { trigger?: Trigger; workflow?: string } = {}): Promise<WorkflowVersion> {
+export async function activate(bench: Bench, source = SOURCE, options: Parameters<typeof addVersion>[2] = {}): Promise<WorkflowVersion> {
   const version = await addVersion(bench, source, options);
   const { report, approvalId } = await bench.project.verify(version.workflow, { version: version.version });
   if (!approvalId) throw new Error(`not verified: ${JSON.stringify(report.checks, null, 2)}`);
@@ -177,4 +179,13 @@ export async function answer(bench: Bench, run: Run, decision: { approved: boole
     const now = (await bench.project.store.getRun(run.id))!;
     return now.status === "completed" || now.status === "failed" || (now.status === "waiting" && (await bench.project.store.isAsking(run.id))) ? now : null;
   }, "the run to go on");
+}
+
+/** The processor time this thread spends on `work`. For a bound that has to hold on a busy machine too, where the clock says nothing. */
+export function processorMs(work: () => void): number {
+  const now = () => (process.threadCpuUsage ?? process.cpuUsage)();
+  const before = now();
+  work();
+  const after = now();
+  return (after.user - before.user + after.system - before.system) / 1000;
 }

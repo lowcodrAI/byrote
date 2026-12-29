@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- One tenant of `byrote server` could slow it down for all the others with jobs. Runs are held to four for each tenant, but compile, verify, repair and code-first jobs were not counted: each request started its work at once. Jobs now have slots of their own, two for each tenant and 16 in all (`BYROTE_JOBS_PER_TENANT`, `BYROTE_JOBS_TOTAL`). The rest wait, up to 20 for each tenant (`BYROTE_JOBS_WAITING`), and past that a request is refused with a 429 and the new code `TOO_MANY_JOBS`. If your platform compiles many workflows of one tenant at once, raise the first number, or expect them to take turns.
+
+### New
+
+- `GET /jobs/{id}` and the answer that starts a job have a field `waiting`: true while the job has not begun. `status` stays `running` until the job has ended, so a client that waits on it needs no change.
+
+### Fixed
+
+- `PUT /config` marked the tenant's running jobs as failed, with "the server restarted while this job was running", though they went on and could still succeed.
+
 ## 0.5.0, 2026-12-27
 
 ### Before you upgrade

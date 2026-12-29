@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import { Byrote } from "../byrote.js";
 import { capLimits, loadConfig, onFailureMap, type Config } from "../config.js";
 import { openDb, type Db } from "../db/db.js";
-import { ByroteError } from "../errors.js";
+import { ByroteError, type SerializedError } from "../errors.js";
 import type { LlmProvider } from "../llm/provider.js";
 import { isPrivate } from "../mcp/address.js";
 import { checkPolicy } from "../policy.js";
@@ -13,6 +13,7 @@ import { Store } from "../store.js";
 import { triggerProblem } from "../triggers/check.js";
 import type { Worker, WorkerEvent } from "../triggers/worker.js";
 import type { Effect, Json, Limits, OnFailure, Policy, Trigger } from "../types.js";
+import { DEFAULT_JOBS, JobSlots, type JobLimits, type Turn } from "./jobs.js";
 
 export const TENANT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -44,6 +45,8 @@ export interface PlatformOptions {
   allowPrivateUrls?: boolean;
   /** Concurrent runs: per tenant, and across all of them, so one tenant cannot starve the others. */
   concurrency?: { perTenant: number; total: number };
+  /** Jobs (compile, verify, repair, code-first) have slots of their own beside the runs', and a bound on how many wait. */
+  jobs?: JobLimits;
   onEvent?(tenant: string, event: WorkerEvent): void;
 }
 
@@ -78,6 +81,9 @@ export class Platform {
   private readonly perTenant = new Map<string, Slots>();
   private readonly changing = new Map<string, Promise<void>>();
   private readonly total: Slots;
+  private readonly jobs: JobSlots;
+  // Tenants this process has opened before: a job of theirs that has not ended is its own, not one a dead process left.
+  private readonly known = new Set<string>();
   private timers: NodeJS.Timeout[] = [];
   // Set by close(). Work that was already on its way, a worker starting or a delivery, is waited for, and nothing new starts.
   private closed = false;
@@ -89,6 +95,7 @@ export class Platform {
 
   private constructor(readonly db: Db, private readonly base: Config, private readonly options: PlatformOptions) {
     this.total = new Slots((options.concurrency ?? DEFAULT_CONCURRENCY).total);
+    this.jobs = new JobSlots(options.jobs ?? DEFAULT_JOBS);
   }
 
   static async open(options: PlatformOptions): Promise<Platform> {
@@ -173,10 +180,53 @@ export class Platform {
   /** Erases a tenant: every row, in every table, and its records in the durable engine. */
   async erase(id: string): Promise<Record<string, number>> {
     const project = await this.tenant(id);
+    // A job that began after this would bring the tenant back.
+    await this.jobs.drop(id, new ByroteError("STATE", "the tenant was erased before this job began"));
     await this.workers.get(id)?.stop();
     this.workers.delete(id);
     this.tenants.delete(id);
     return project.erase();
+  }
+
+  /**
+   * Takes a job on: it begins now, or it waits for a slot. A tenant with too many waiting is refused.
+   * `work` is given the project as it is when the job begins, since the tenant's policy may have changed while it waited.
+   * `never` runs, once, when `work` never will: the job was refused, or dropped while it waited.
+   */
+  async job(tenant: string, kind: string, request: Json, work: (project: Byrote) => Promise<Json>, never: () => Promise<unknown> = async () => undefined): Promise<{ id: string; waiting: boolean }> {
+    const store = this.store(tenant);
+    let turn: Turn | undefined;
+    let waits: boolean;
+    let id: string;
+    try {
+      // Opened first: a tenant that cannot be opened is told now, not by a job that fails.
+      await this.tenant(tenant);
+      turn = this.jobs.take(tenant);
+      waits = turn.waiting;
+      id = await store.createJob(kind, request, waits);
+    } catch (error) {
+      turn?.end();
+      await never();
+      throw error;
+    }
+    const taken = turn;
+    const run = async (): Promise<Json> => {
+      let project: Byrote;
+      try {
+        await taken.begun;
+        if (waits) await store.beginJob(id);
+        project = await this.tenant(tenant);
+      } catch (error) {
+        await never();
+        throw error;
+      }
+      return work(project);
+    };
+    taken.settled = run().finally(() => taken.end()).then(
+      (result) => store.finishJob(id, { result }),
+      (error: Error) => store.finishJob(id, { error: { code: error instanceof ByroteError ? error.code : "STATE", message: error.message } as SerializedError }),
+    ).catch(() => undefined);
+    return { id, waiting: taken.waiting };
   }
 
   /** Every tenant with a row in the database. */
@@ -195,6 +245,8 @@ export class Platform {
     this.closed = true;
     for (const timer of this.timers) clearInterval(timer);
     this.timers = [];
+    // Jobs that run are cut off, as they always were. One that waits has done nothing yet, and is told that it will not.
+    await this.jobs.drop(null, new ByroteError("STATE", "the server stopped before this job began: start it again"));
     // A worker that was starting when the signal came is stopped with the others, not left running on a closed pool.
     await Promise.allSettled([...this.pending]);
     await Promise.allSettled([...this.workers.values()].map((worker) => worker.stop()));
@@ -218,7 +270,8 @@ export class Platform {
     // Settings stored by a version that checked less are checked now: what is wrong fails this tenant, by name, and no other.
     checkSettings(settings, null);
     if (!(await store.getSettings())) await store.changeSettings((stored) => stored ?? {});
-    await store.abandonJobs(Date.now());
+    if (!this.known.has(id)) await store.abandonJobs(Date.now());
+    this.known.add(id);
     const config: Config = {
       ...this.base,
       tenant: id,

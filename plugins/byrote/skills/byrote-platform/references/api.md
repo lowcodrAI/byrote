@@ -8,7 +8,7 @@
 | `POST /workflows/{name}/compile` | A job: a version from `trace_id` or `trace_ids`, verified against each recording |
 | `GET /workflows/{name}/recordings` | The recordings the workflow compiles from |
 | `POST /workflows/{name}/versions/{v}/verify` | A job: verification, no model |
-| `GET /jobs/{id}` | |
+| `GET /jobs/{id}` | `status` is `running` until the job has ended; `waiting: true` while it has not begun |
 | `GET /approvals?status=`, `POST /approvals/{id}/decide` | Each approval carries the verification report and the diff |
 | `POST /workflows/{name}/runs` | `{ input, dedupe_key?, actor? }` |
 | `GET` `PUT` `DELETE` `/workflows/{name}/trigger` | Manual, cron, poll or webhook |

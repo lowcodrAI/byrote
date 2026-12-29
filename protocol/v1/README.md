@@ -8,7 +8,7 @@ The contract is [`openapi.yaml`](openapi.yaml) and the JSON Schemas in [`schemas
 
 - **Auth.** `Authorization: Bearer <BYROTE_API_KEY>`. If `BYROTE_APPROVER_KEY` is set, deciding an approval and sending a code-first draft require that key, and the main key can do neither. The approver key reaches only `GET /approvals`, `GET /approvals/{id}`, `POST /approvals/{id}/decide`, `GET /code-first/{id}`, `POST /code-first/{id}/send`, `POST /code-first/{id}/refuse` and `GET /jobs/{id}`; any other route answers it 403. It sends a draft as it is: a `trigger` in the body of a send is a 403 from this key, and the main key sets one through `PUT /workflows/{name}/trigger`. A platform keeps the approver key away from anything an agent can reach. `byrote server` says at start when it is not set.
 - **Tenants.** Paths are `/v1/tenants/{tenant}/…`. A tenant id is opaque, matches `^[A-Za-z0-9_-]{1,64}$`, and comes into being on first use.
-- **Errors.** `application/problem+json` (RFC 9457), with a stable `code` from byrote's error codes. An id that belongs to another tenant is a 404, never a 403.
+- **Errors.** `application/problem+json` (RFC 9457), with a stable `code` from byrote's error codes. A job past the number a tenant may have waiting is a 429, code `TOO_MANY_JOBS`: nothing was started. An id that belongs to another tenant is a 404, never a 403.
 - **Lists.** `?cursor=&limit=` returns `{ items, next_cursor }`. `limit` is a whole number, kept between 1 and 500, and 50 when left out; anything else is a 400.
 - **Sizes.** Request bodies and recorded tool outputs have limits, set in `limits`. Over a limit, the answer is a 413 with code `TOO_LARGE`.
 
@@ -24,7 +24,7 @@ Endpoints, relative to `/v1/tenants/{tenant}`:
 | `POST /workflows/{name}/compile` | A job: a model writes a version from `trace_id` or `trace_ids`, and the workflow's earlier recordings unless `only`. The version must reproduce each; the result says how many paths they cover. |
 | `GET /workflows/{name}/recordings`, `DELETE /workflows/{name}/recordings/{id}` | The recordings the workflow compiles from. One joins once its version passes verification; a repair adds the failed run. |
 | `POST /workflows/{name}/versions/{v}/verify` | A job: verification without a model. |
-| `GET /jobs/{id}` | |
+| `GET /jobs/{id}` | `status` is `running` until the job has ended. `waiting: true` says that it has not begun yet. |
 | `GET /workflows`, `GET /workflows/{name}/versions`, `GET /workflows/{name}/versions/{v}` | Source, hash, envelope, diff to the parent. |
 | `GET /approvals?status=`, `GET /approvals/{id}`, `POST /approvals/{id}/decide` | An approval comes with what the person needs to judge it: the verification report and the diff to the parent version. |
 | `POST /workflows/{name}/runs`, `GET /runs/{id}`, `GET /runs`, `POST /runs/{id}/resume` | Start with `{ input, dedupe_key?, actor? }`. |

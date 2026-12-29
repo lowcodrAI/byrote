@@ -146,7 +146,7 @@ class Tenant:
             if found["status"] != "running":
                 return found
             if time.monotonic() > deadline:
-                raise TimeoutError(f"job {job_id} is still running")
+                raise TimeoutError(f"job {job_id} is still {'waiting for a slot' if found.get('waiting') else 'running'}")
             time.sleep(every)
 
     # workflows and versions

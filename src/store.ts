@@ -789,12 +789,17 @@ export class Store {
     return expired;
   }
 
-  async createJob(kind: string, request: Json): Promise<string> {
+  /** `waiting`: the job is in line for a slot, and `beginJob` says when it has one. */
+  async createJob(kind: string, request: Json, waiting = false): Promise<string> {
     const id = newId("job");
-    await this.db.exec(`INSERT INTO br_jobs (tenant_id, id, kind, status, request, created_at) VALUES ($1, $2, $3, 'running', $4, $5)`, [
-      this.tenant, id, kind, enc(request), Date.now(),
+    await this.db.exec(`INSERT INTO br_jobs (tenant_id, id, kind, status, request, created_at) VALUES ($1, $2, $3, $4, $5, $6)`, [
+      this.tenant, id, kind, waiting ? "waiting" : "running", enc(request), Date.now(),
     ]);
     return id;
+  }
+
+  async beginJob(id: string): Promise<void> {
+    await this.db.exec(`UPDATE br_jobs SET status = 'running' WHERE tenant_id = $1 AND id = $2 AND status = 'waiting'`, [this.tenant, id]);
   }
 
   async finishJob(id: string, outcome: { result: Json } | { error: SerializedError }): Promise<void> {
@@ -812,10 +817,10 @@ export class Store {
     } : null;
   }
 
-  /** Jobs run in the process that took them. One that was running when its process died will not finish. */
+  /** Jobs run, and wait, in the process that took them. One that had not ended when its process died never will. */
   async abandonJobs(before: number): Promise<number> {
-    return this.db.exec(`UPDATE br_jobs SET status = 'failed', error = $3, ended_at = $2 WHERE tenant_id = $1 AND status = 'running' AND created_at < $2`, [
-      this.tenant, before, enc({ code: "STATE", message: "the server restarted while this job was running: start it again" }),
+    return this.db.exec(`UPDATE br_jobs SET status = 'failed', error = $3, ended_at = $2 WHERE tenant_id = $1 AND status IN ('running', 'waiting') AND created_at < $2`, [
+      this.tenant, before, enc({ code: "STATE", message: "the server restarted before this job had ended: start it again" }),
     ]);
   }
 

@@ -225,11 +225,13 @@ export class TenantClient {
   job(id: string) { return this.call("GET", `/jobs/${id}`); }
 
   async waitJob(id: string, timeoutMs = 600_000): Promise<any> {
+    let waiting = false;
     for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(500)) {
       const job = await this.job(id);
       if (job.status !== "running") return job;
+      waiting = job.waiting === true;
     }
-    throw new ByroteServerError(0, "TIMEOUT", `job ${id} is still running`);
+    throw new ByroteServerError(0, "TIMEOUT", `job ${id} is still ${waiting ? "waiting for a slot" : "running"}`);
   }
 
   approvals(status?: "pending" | "approved" | "rejected") { return this.call("GET", `/approvals${status ? `?status=${status}` : ""}`).then((page) => page.items); }

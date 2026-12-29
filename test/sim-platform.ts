@@ -49,7 +49,7 @@ export class SimPlatform {
   /** Answers one call before it runs: return a reply to send instead, or a promise that never settles to stall. */
   intercept: (call: SimCall) => Json | Promise<Json | undefined> | undefined = () => undefined;
   /** Answers one model turn instead of the stand-in below, when it returns something. */
-  answer: (envelope: Record<string, Json>) => Json | undefined = () => undefined;
+  answer: (envelope: Record<string, Json>) => Json | Promise<Json | undefined> | undefined = () => undefined;
   private readonly applied = new Map<string, Json>();
   private server: Server | null = null;
 
@@ -81,7 +81,7 @@ export class SimPlatform {
     }
     if (envelope.type === "llm.complete") {
       this.completions.push(envelope);
-      return { status: 200, body: this.answer(envelope) ?? this.complete(envelope) };
+      return { status: 200, body: (await this.answer(envelope)) ?? this.complete(envelope) };
     }
     if (envelope.type !== "tool.call") return { status: 400, body: { error: { message: `unknown type ${envelope.type}` } } };
     if (!SIM_TOOLS.some((tool) => tool.name === envelope.tool)) return { status: 200, body: { error: { message: `there is no tool ${String(envelope.tool)}`, code: "not_found" } } };

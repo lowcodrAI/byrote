@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
 import { IDENTIFIER } from "ajv/dist/compile/codegen/code.js";
 import { describe, expect, it } from "vitest";
 import { evaluate } from "../src/policy.js";
@@ -34,7 +36,7 @@ const BUSY = "value could not be checked: other programs kept the processor too 
 describe("a time limit on a busy machine", () => {
   it("does not count the time the work waited for the processor", () => {
     let turns = 0;
-    const answer = timed(50, () => {
+    const answer = timed(100, () => {
       if (++turns < 3) sleep();
       return "done";
     });
@@ -46,14 +48,33 @@ describe("a time limit on a busy machine", () => {
     const started = performance.now();
     let error: unknown;
     try {
-      timed(20, sleep);
+      timed(100, sleep);
     } catch (thrown) {
       error = thrown;
     }
     expect(error).toBeInstanceOf(OutOfTime);
     expect((error as OutOfTime).starved).toBe(true);
-    // Turns of 20, 40, 80 and 160 ms. The rest of the bound is for a machine that is busy.
-    expect(performance.now() - started).toBeLessThan(5_000);
+    // Turns of 100, 200, 400 and 800 ms. The rest of the bound is for a machine that is busy.
+    expect(performance.now() - started).toBeLessThan(10_000);
+  });
+
+  it("counts what the process does on its other threads, where the garbage collector works", async () => {
+    // On one core the collector takes the processor from the thread whose work filled the memory. That thread then
+    // looks as if other programs kept it waiting. Here it sleeps, and other threads of the process are at work.
+    const others = Array.from({ length: 4 }, () => new Worker("for (;;);", { eval: true }));
+    try {
+      await Promise.all(others.map((worker) => once(worker, "online")));
+      let error: unknown;
+      try {
+        timed(100, sleep);
+      } catch (thrown) {
+        error = thrown;
+      }
+      expect(error).toBeInstanceOf(OutOfTime);
+      expect((error as OutOfTime).starved).toBe(false);
+    } finally {
+      await Promise.all(others.map((worker) => worker.terminate()));
+    }
   });
 
   it("stops work that uses its time, and does not start it again", () => {

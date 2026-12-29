@@ -21,23 +21,19 @@ const call = new Script("work()");
  */
 const TURNS = 4;
 /**
- * The part of the limit that counts as having had it. Not all of it: work that fills memory waits for the garbage
- * collector, a fifth of the time on a machine with nothing else to do, and would be started over for that.
+ * The part of the limit that counts as having had it. Not all of it: with nothing else running but a CPU limit of one
+ * core, a check that fills memory showed four fifths, and Windows counts processor time in steps of 16 ms.
  */
 const ENOUGH = 0.6;
 
-type Usage = () => NodeJS.CpuUsage;
-/** Processor time of this thread. Node before 22.19 only knows that of the process, which is never less: it can stop work early, not late. */
-const usage: Usage = (() => {
-  try {
-    process.threadCpuUsage();
-    return () => process.threadCpuUsage();
-  } catch {
-    return () => process.cpuUsage();
-  }
-})();
+/**
+ * Processor time of the whole process, not of this thread. The garbage collector works on threads of its own, and on
+ * one core they take it from this one: a check that fills memory had the thread for a quarter of the clock on a
+ * machine with nothing else to do, and was started over for that. The price is that whatever else the process does on
+ * other threads meanwhile counts as the work's. That can stop work too early, as the clock alone would, not too late.
+ */
 const processorMs = (): number => {
-  const { user, system } = usage();
+  const { user, system } = process.cpuUsage();
   return (user + system) / 1000;
 };
 

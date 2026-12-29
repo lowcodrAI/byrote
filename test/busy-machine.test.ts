@@ -58,6 +58,19 @@ describe("a time limit on a busy machine", () => {
     expect(performance.now() - started).toBeLessThan(10_000);
   });
 
+  it("starts its own work over, not that of a time limit inside it", () => {
+    let naps = 1;
+    const answer = timed(100, () => {
+      // Its own limit is far away: it is the outer one that cuts it off.
+      timed(10_000, () => {
+        if (naps-- > 0) sleep();
+        return "inner";
+      });
+      return "outer";
+    });
+    expect(answer).toBe("outer");
+  });
+
   it("counts what the process does on its other threads, where the garbage collector works", async () => {
     // On one core the collector takes the processor from the thread whose work filled the memory. That thread then
     // looks as if other programs kept it waiting. Here it sleeps, and other threads of the process are at work.

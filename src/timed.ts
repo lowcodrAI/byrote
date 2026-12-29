@@ -45,10 +45,11 @@ const processorMs = (): number => {
  */
 export function timed<T>(ms: number, work: () => T): T {
   const outer = box.work;
-  box.work = work;
   try {
     let used = 0;
     for (let turn = 0; turn < TURNS; turn++) {
+      // For each turn: a timed() inside the work that was cut off along with it has left its own work here.
+      box.work = work;
       const before = processorMs();
       try {
         return call.runInContext(box, { timeout: ms * 2 ** turn }) as T;

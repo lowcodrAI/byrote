@@ -1,6 +1,6 @@
 ---
 name: byrote-repair
-description: Fix a byrote workflow that stopped working - a failed or stuck run, an open investigation, SCHEMA_DRIFT, OUTPUT_DRIFT, TOOL_ERROR, SCRIPT_ERROR, TOOL_AUTH, a write left in doubt, a run an agent had to finish - by reading the timeline, proposing a repair, verifying it and getting it approved. Use when a byrote run failed, an API or MCP tool changed under a workflow, someone asks why a workflow broke, or whether to turn on the agent fallback. Not for creating a new workflow (byrote) or running byrote for a platform's users (byrote-platform).
+description: Fix a byrote workflow that stopped working - a failed or stuck run, an open investigation, SCHEMA_DRIFT, OUTPUT_DRIFT, OUTPUT_UNCHECKED, TOOL_ERROR, SCRIPT_ERROR, TOOL_AUTH, a write left in doubt, a run an agent had to finish - by reading the timeline, proposing a repair, verifying it and getting it approved. Use when a byrote run failed, an API or MCP tool changed under a workflow, someone asks why a workflow broke, or whether to turn on the agent fallback. Not for creating a new workflow (byrote) or running byrote for a platform's users (byrote-platform).
 ---
 
 # byrote-repair: when a workflow breaks
@@ -10,7 +10,7 @@ Failures with the same workflow, step and error code share one investigation. A 
 ## Steps
 
 1. **Find it.** `npx byrote investigations` lists open ones. `npx byrote timeline <run>` shows every step, its input and output, and where it stopped.
-2. **Read the code.** It says what to do; see [references/errors.md](references/errors.md). Some are not the script's fault: `TOOL_AUTH` needs the user to reconnect, `TOOL_UNAVAILABLE` is the server, `POLICY_DENIED` and `APPROVAL_REJECTED` were decisions.
+2. **Read the code.** It says what to do; see [references/errors.md](references/errors.md). Some are not the script's fault: `TOOL_AUTH` needs the user to reconnect, `TOOL_UNAVAILABLE` is the server, `OUTPUT_UNCHECKED` is a check that did not finish, `POLICY_DENIED` and `APPROVAL_REJECTED` were decisions.
 3. **Repair.** `npx byrote repair <investigation>` gives a model the recordings, the failed run and the module, and asks for the smallest change. It shows the diff and the verification. The failed run joins the workflow's recordings, so every later version must get through it (`--keep-run-out` to verify without keeping it).
 4. **Approve.** `npx byrote approve <workflow>` after reading the diff. A repair can follow a tool whose schema changed; it can never add a tool the approved version did not have.
 5. **Resume.** A run parked on a write with no answer, or on one that failed and is about to be made again, waits for a person: `npx byrote approve <approval> --already-done` records it as done when it happened, `npx byrote approve <approval>` sends it again when it did not. `npx byrote resume <run>` continues a run whose process died.

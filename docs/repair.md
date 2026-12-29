@@ -67,7 +67,7 @@ A repeated write is caught only when the tool and its arguments match a write in
 | --- | --- |
 | `SCHEMA_DRIFT` | a tool changed its input schema, is gone, or writes where the version was compiled as read-only. Stopped before the first call |
 | `OUTPUT_DRIFT` | a read returned a result that lacks a recorded field, or has it as another type. An added field is not drift |
-| `OUTPUT_UNCHECKED` | a read returned a result, and the check of its shape could not be finished: other programs kept the processor busy, or the check takes too long on this result. It says nothing about the tool |
+| `OUTPUT_UNCHECKED` | a read returned a result, and the check of its shape could not be finished. The message says why: other programs kept the processor busy, the check takes too long on this result, or the version's schema for it cannot be used (too large, missing, or not a JSON Schema). It says nothing about the tool |
 | `TOOL_ERROR` | the tool answered with an error. A write may have been made all the same |
 | `TOOL_UNAVAILABLE` | the server could not be reached after three tries |
 | `SCRIPT_ERROR` | the module threw |

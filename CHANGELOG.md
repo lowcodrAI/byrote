@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- On a busy machine a healthy run could fail with `OUTPUT_DRIFT`, though the tool had answered as always. The time limits on a JSON Schema (250 ms) and on a pattern in a policy (100 ms) were read from the clock, which runs on while other programs have the processor. They now count processor time. A check that was cut off before it had its share starts over with more time, up to four times in all, and a check that uses its share is still stopped, at the same moment as before when the machine is not busy. A schema or a pattern that was cut off only because the machine was busy is no longer refused until the process ends.
+- On a busy machine a healthy run could fail with `OUTPUT_DRIFT`, though the tool had answered as always. The time limits on a JSON Schema (250 ms) and on a pattern in a policy (100 ms) were read from the clock, which runs on while other programs have the processor. They now count the processor time of byrote's process. A check that was cut off before it had its share starts over with more time, up to four times in all. A check that uses its share is still stopped, and with a processor core free for it that is at the same moment as before. A schema or a pattern that was cut off only because the machine was busy is no longer refused until the process ends. Two things to know: on a busy machine a slow schema or pattern can hold the server for longer than before (the [threat model](docs/threat-model.md) says how long), and what the process does on its other threads during a check counts as the check's, so a check that had to wait can still be refused as slow while they are at work.
 
 ### Changed
 

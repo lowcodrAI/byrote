@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Before you upgrade
+
+- `byrote server` refuses a compile or a repair that would read more than 100 recordings, or more than 32 MiB of them, the workflow's earlier ones among them. If a workflow of yours has more, set `BYROTE_MAX_RECORDINGS` and `BYROTE_MAX_RECORDINGS_BYTES` higher, or drop some of its recordings. The CLI and the library have no such limit.
+
+### Security
+
+- One small request could hold `byrote server` up for every tenant. `POST /workflows/{name}/compile` read each recording it was given before it answered, on the thread that all tenants share, and read one again each time it was named: a 9 kB request that named one recording of 1.2 MB 400 times held the thread for more than 20 seconds. It now looks at the number and the size of the recordings first, reads none of them before the request is taken on, and none twice. Past a limit it answers 413 with `TOO_LARGE`, and the message names the limit.
+
+### Changed
+
+- Recordings are read one at a time, in a compile, a verification, a repair and `GET /workflows/{name}/recordings`, and other tenants' requests are served in between.
+- `compile` reads a recording that is named twice, by its id or by its name, once. That goes for the library and the CLI too. A name that is also the id of another recording now means the id.
+
 ## 0.5.0, 2026-12-27
 
 ### Before you upgrade

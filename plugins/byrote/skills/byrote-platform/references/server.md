@@ -13,6 +13,7 @@ BYROTE_API_KEY=$(openssl rand -hex 24) npx byrote server --port 8321
 | `BYROTE_LLM` | `callback`: `llm()`, `agent()`, compile and repair use the platform's model through `llm.complete` |
 | `BYROTE_RUNS_PER_TENANT`, `BYROTE_RUNS_TOTAL` | Concurrent runs, per tenant (4) and in all (32) |
 | `BYROTE_MAX_BODY_BYTES`, `BYROTE_MAX_OUTPUT_BYTES` | 1 MiB each by default; over it, 413 `TOO_LARGE` |
+| `BYROTE_MAX_RECORDINGS`, `BYROTE_MAX_RECORDINGS_BYTES` | Recordings one compile or repair may read, the workflow's earlier ones among them (100, 32 MiB in all); over it, 413 `TOO_LARGE` |
 | `BYROTE_SANDBOX` | `isolated-vm` or `quickjs` to require one |
 | `BYROTE_ALLOW_PRIVATE_URLS` | `1` lets a tenant's MCP URL point at a private address |
 

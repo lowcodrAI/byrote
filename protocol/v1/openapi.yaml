@@ -144,7 +144,7 @@ paths:
       - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
       - { name: workflow, in: path, required: true, schema: { type: string } }
     post:
-      summary: "A job: a model writes a version from the workflow's recordings and the traces named. The traces join the workflow once the version passes verification. only leaves the earlier recordings out"
+      summary: "A job: a model writes a version from the workflow's recordings and the traces named. The traces join the workflow once the version passes verification. only leaves the earlier recordings out. 413, code TOO_LARGE, when it would read too many recordings or too many bytes of them"
       requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { trace_id: { type: string }, trace_ids: { type: array, items: { type: string } }, only: { type: boolean }, trigger: { $ref: 'schemas/trigger.json' } } } } } }
       responses:
         '202': { description: OK, content: { application/json: { schema: { type: object, required: [job_id, status], properties: { job_id: { type: string }, status: { const: running } } } } } }

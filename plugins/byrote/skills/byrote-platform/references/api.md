@@ -5,7 +5,7 @@
 | `GET` `PUT` `/config` | Policy, limits, tool sources, `on_failure`, retention. Secrets are never returned |
 | `POST /recordings`, `POST /recordings/{id}/calls`, `POST /recordings/{id}/stop` | Record the platform's agent; stopping returns a trace |
 | `POST /code-first`, `GET /code-first/{id}`, `POST /code-first/{id}/send`, `/refuse` | The tenant's model writes and runs the module, writes held; sending the draft sends them once and compiles |
-| `POST /workflows/{name}/compile` | A job: a version from `trace_id` or `trace_ids`, verified against each recording |
+| `POST /workflows/{name}/compile` | A job: a version from `trace_id` or `trace_ids`, verified against each recording. 413 `TOO_LARGE` when it would read too many or too much: send `only`, or drop some |
 | `GET /workflows/{name}/recordings` | The recordings the workflow compiles from |
 | `POST /workflows/{name}/versions/{v}/verify` | A job: verification, no model |
 | `GET /jobs/{id}` | |

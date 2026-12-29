@@ -1,6 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { Byrote } from "../byrote.js";
+import { Byrote, type RecordingLimits } from "../byrote.js";
 import { capLimits, loadConfig, onFailureMap, type Config } from "../config.js";
 import { openDb, type Db } from "../db/db.js";
 import { ByroteError } from "../errors.js";
@@ -44,6 +44,8 @@ export interface PlatformOptions {
   allowPrivateUrls?: boolean;
   /** Concurrent runs: per tenant, and across all of them, so one tenant cannot starve the others. */
   concurrency?: { perTenant: number; total: number };
+  /** The most recordings one compile or repair reads, and their bytes in all: they are read on the thread every tenant shares. */
+  recordings?: RecordingLimits;
   onEvent?(tenant: string, event: WorkerEvent): void;
 }
 
@@ -67,6 +69,7 @@ class Slots {
 
 const PLATFORM = "*";
 const DEFAULT_CONCURRENCY = { perTenant: 4, total: 32 };
+export const DEFAULT_RECORDINGS: RecordingLimits = { count: 100, bytes: 32 * 1024 * 1024 };
 
 /**
  * One process serving every tenant of one platform: one database, one durable engine, one worker loop.
@@ -241,6 +244,7 @@ export class Platform {
       root: this.base.root,
       config,
       store,
+      recordingLimits: this.options.recordings ?? DEFAULT_RECORDINGS,
       ...(this.options.provider ? { provider: this.options.provider } : {}),
       tools: () => this.toolsFor(id, config, settings),
       // The tenant's own slot first: a run waiting behind its tenant's limit must not hold a slot of the total.

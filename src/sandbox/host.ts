@@ -236,7 +236,7 @@ function scriptError(raw: SerializedError): ByroteError {
 }
 const VISIBLE_CODES = new Set<ErrorCode>([
   "POLICY_DENIED", "APPROVAL_REJECTED", "TOOL_ERROR", "TOOL_UNAVAILABLE", "TOOL_INPUT_INVALID", "LLM_OUTPUT_INVALID", "LLM_ERROR",
-  "AGENT_ERROR", "OUTPUT_DRIFT", "OUTPUT_UNCHECKED", "UNRECORDED_CALL", "LIMIT_MEMORY", "LIMIT_WALL_CLOCK",
+  "AGENT_ERROR", "OUTPUT_DRIFT", "UNRECORDED_CALL", "LIMIT_MEMORY", "LIMIT_WALL_CLOCK",
 ]);
 
 /** A step failed in a way the script is allowed to see and catch. */

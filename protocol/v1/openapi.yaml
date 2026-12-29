@@ -126,7 +126,7 @@ paths:
       - { name: tenant, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' } }
       - { name: id, in: path, required: true, schema: { type: string } }
     post:
-      summary: 'Drop a held draft. Nothing is written. 409 unless the draft is held'
+      summary: 'Drop a draft that is held, or whose send still waits for its slot. Nothing is written. 409 once the send has begun'
       requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { by: { type: string } } } } } }
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: 'schemas/code-first-draft.json' } } } }

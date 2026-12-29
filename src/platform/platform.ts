@@ -68,7 +68,18 @@ class Slots {
   }
 }
 
+/** `jobSlot` waits for one of the jobs' slots and gives up the send's: for a send whose writes are out, before its version is verified. */
+export type JobWork = (project: Byrote, jobSlot: () => Promise<void>) => Promise<Json>;
+
+export interface JobOptions {
+  /** Writes that a person confirmed. They have slots of their own, for each tenant and with no total, so that no other work can hold them up. */
+  send?: boolean;
+  /** Runs, once, when `work` never will: the job was refused, or dropped while it waited. */
+  never?: () => Promise<unknown>;
+}
+
 const PLATFORM = "*";
+const FINISH_AGAIN_MS = [1_000, 4_000, 15_000, 60_000];
 const DEFAULT_CONCURRENCY = { perTenant: 4, total: 32 };
 
 /**
@@ -82,6 +93,7 @@ export class Platform {
   private readonly changing = new Map<string, Promise<void>>();
   private readonly total: Slots;
   private readonly jobs: JobSlots;
+  private readonly sends: JobSlots;
   // Tenants this process has opened before: a job of theirs that has not ended is its own, not one a dead process left.
   private readonly known = new Set<string>();
   private timers: NodeJS.Timeout[] = [];
@@ -96,6 +108,7 @@ export class Platform {
   private constructor(readonly db: Db, private readonly base: Config, private readonly options: PlatformOptions) {
     this.total = new Slots((options.concurrency ?? DEFAULT_CONCURRENCY).total);
     this.jobs = new JobSlots(options.jobs ?? DEFAULT_JOBS);
+    this.sends = new JobSlots({ ...(options.jobs ?? DEFAULT_JOBS), total: Infinity });
   }
 
   static async open(options: PlatformOptions): Promise<Platform> {
@@ -181,7 +194,7 @@ export class Platform {
   async erase(id: string): Promise<Record<string, number>> {
     const project = await this.tenant(id);
     // A job that began after this would bring the tenant back.
-    await this.jobs.drop(id, new ByroteError("STATE", "the tenant was erased before this job began"));
+    await this.dropJobs(id, "the tenant was erased before this job began");
     await this.workers.get(id)?.stop();
     this.workers.delete(id);
     this.tenants.delete(id);
@@ -191,42 +204,79 @@ export class Platform {
   /**
    * Takes a job on: it begins now, or it waits for a slot. A tenant with too many waiting is refused.
    * `work` is given the project as it is when the job begins, since the tenant's policy may have changed while it waited.
-   * `never` runs, once, when `work` never will: the job was refused, or dropped while it waited.
    */
-  async job(tenant: string, kind: string, request: Json, work: (project: Byrote) => Promise<Json>, never: () => Promise<unknown> = async () => undefined): Promise<{ id: string; waiting: boolean }> {
+  async job(tenant: string, kind: string, request: Json, work: JobWork, { send = false, never = async () => undefined }: JobOptions = {}): Promise<{ id: string; waiting: boolean }> {
     const store = this.store(tenant);
-    let turn: Turn | undefined;
-    let waits: boolean;
-    let id: string;
+    let turn: Turn;
     try {
       // Opened first: a tenant that cannot be opened is told now, not by a job that fails.
       await this.tenant(tenant);
-      turn = this.jobs.take(tenant);
-      waits = turn.waiting;
-      id = await store.createJob(kind, request, waits);
+      // close() has told the jobs in line that they never begin. One that joined after that would wait for good.
+      if (this.closed) throw new ByroteError("STATE", "byrote server is shutting down");
+      turn = (send ? this.sends : this.jobs).take(tenant);
     } catch (error) {
-      turn?.end();
       await never();
       throw error;
     }
-    const taken = turn;
-    const run = async (): Promise<Json> => {
-      let project: Byrote;
-      try {
-        await taken.begun;
-        if (waits) await store.beginJob(id);
-        project = await this.tenant(tenant);
-      } catch (error) {
-        await never();
-        throw error;
-      }
-      return work(project);
+    const waits = turn.waiting;
+    const stored = store.createJob(kind, request, waits);
+    let slot: Turn | undefined;
+    const jobSlot = async (): Promise<void> => {
+      if (this.closed) throw new ByroteError("STATE", "byrote server is shutting down");
+      slot = this.jobs.take(tenant, true);
+      slot.settled = turn.settled!;
+      turn.park();
+      await slot.begun;
     };
-    taken.settled = run().finally(() => taken.end()).then(
-      (result) => store.finishJob(id, { result }),
-      (error: Error) => store.finishJob(id, { error: { code: error instanceof ByroteError ? error.code : "STATE", message: error.message } as SerializedError }),
-    ).catch(() => undefined);
-    return { id, waiting: taken.waiting };
+    let starts!: () => void;
+    const started = new Promise<void>((resolve) => (starts = resolve));
+    const run = async (): Promise<void> => {
+      let outcome: { result: Json } | { error: SerializedError };
+      try {
+        let project: Byrote;
+        try {
+          const id = await stored;
+          await turn.begun;
+          if (waits) await store.beginJob(id);
+          project = await this.tenant(tenant);
+        } catch (error) {
+          await never().catch(() => undefined);
+          throw error;
+        }
+        starts();
+        outcome = { result: await work(project, jobSlot) };
+      } catch (error) {
+        outcome = { error: { code: error instanceof ByroteError ? error.code : "STATE", message: (error as Error).message } as SerializedError };
+      } finally {
+        turn.end();
+        slot?.end();
+      }
+      const id = await stored;
+      await store.finishJob(id, outcome).catch(() => void this.finishLater(store, id, outcome));
+    };
+    // Set before anything is awaited: from now on, whoever drops this job waits for what `never` puts back.
+    turn.settled = run().catch(() => undefined);
+    // So does close(), until the work itself starts: a slot may come in the moment the server stops.
+    void this.track(Promise.race([started, turn.settled]));
+    try {
+      return { id: await stored, waiting: turn.waiting };
+    } catch (error) {
+      await turn.settled;
+      throw error;
+    }
+  }
+
+  /** The database was away when a job ended. Until its row says so, a client that asks is told that the job runs. */
+  private async finishLater(store: Store, id: string, outcome: { result: Json } | { error: SerializedError }): Promise<void> {
+    for (const pause of FINISH_AGAIN_MS) {
+      await new Promise((resolve) => setTimeout(resolve, pause).unref());
+      if (this.closed) return;
+      try {
+        return await store.finishJob(id, outcome);
+      } catch {
+        // Still away. After the last try the next start fails the row, as it does for a job whose server died.
+      }
+    }
   }
 
   /** Every tenant with a row in the database. */
@@ -246,7 +296,7 @@ export class Platform {
     for (const timer of this.timers) clearInterval(timer);
     this.timers = [];
     // Jobs that run are cut off, as they always were. One that waits has done nothing yet, and is told that it will not.
-    await this.jobs.drop(null, new ByroteError("STATE", "the server stopped before this job began: start it again"));
+    await this.dropJobs(null, "the server stopped before this job began: start it again");
     // A worker that was starting when the signal came is stopped with the others, not left running on a closed pool.
     await Promise.allSettled([...this.pending]);
     await Promise.allSettled([...this.workers.values()].map((worker) => worker.stop()));
@@ -258,6 +308,11 @@ export class Platform {
   }
 
   // ── internals ─────────────────────────────────────────────────────────────
+
+  private async dropJobs(tenant: string | null, why: string): Promise<void> {
+    const reason = new ByroteError("STATE", why);
+    await Promise.all([this.sends.drop(tenant, reason), this.jobs.drop(tenant, reason)]);
+  }
 
   private store(tenant: string): Store {
     if (!TENANT_ID.test(tenant)) throw new ByroteError("NOT_FOUND", `there is no tenant called ${tenant}`);

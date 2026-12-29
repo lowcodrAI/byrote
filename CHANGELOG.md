@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Before you upgrade
+
+- Jobs now wait for each other, which they did not before. A job holds its slot also while it waits for a model or a tool, so 16 slots in all and two for each tenant mean that eight tenants with long jobs keep the jobs of all others waiting. Set `BYROTE_JOBS_TOTAL` to the tenants you expect to work at once, times `BYROTE_JOBS_PER_TENANT`.
+- To go back to 0.5.0, stop the server with SIGTERM first and let it exit. If it was killed, start it once more and stop it. 0.5.0 does not know a job that waits: it would report one that a killed server left behind with the status `waiting` for good.
+
 ### Security
 
 - One tenant of `byrote server` could slow it down for all the others with jobs. Runs are held to four for each tenant, but compile, verify, repair and code-first jobs were not counted: each request started its work at once. Jobs now have slots of their own, two for each tenant and 16 in all (`BYROTE_JOBS_PER_TENANT`, `BYROTE_JOBS_TOTAL`). The rest wait, up to 20 for each tenant (`BYROTE_JOBS_WAITING`), and past that a request is refused with a 429 and the new code `TOO_MANY_JOBS`. If your platform compiles many workflows of one tenant at once, raise the first number, or expect them to take turns.
@@ -9,10 +14,13 @@
 ### New
 
 - `GET /jobs/{id}` and the answer that starts a job have a field `waiting`: true while the job has not begun. `status` stays `running` until the job has ended, so a client that waits on it needs no change.
+- The writes of a code-first draft that a person confirmed have slots of their own, for each tenant and outside the total, so no other tenant's work holds them up. The verification that follows waits for a job slot. While a send waits, `POST /code-first/{id}/refuse` still takes it back, and if the server stops or dies then, the draft is held again.
 
 ### Fixed
 
 - `PUT /config` marked the tenant's running jobs as failed, with "the server restarted while this job was running", though they went on and could still succeed.
+- A request that never ended, which takes no key, kept a server that was told to stop from closing its database and ending its work in order. Open requests now get half a second, and are then cut.
+- A job that ended while the database was away for a moment stayed `running` until the next start. Its end is now stored again, for up to 80 seconds.
 
 ## 0.5.0, 2026-12-27
 

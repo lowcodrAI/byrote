@@ -58,7 +58,12 @@ export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; por
   return {
     port, host, platform,
     async close() {
-      await new Promise((done) => server.close(done));
+      const closed = new Promise((done) => server.close(done));
+      // Open requests get a moment to end, and are then cut. One that never ends, which needs no key, would otherwise
+      // keep the platform from closing in the two seconds the CLI gives it, and jobs that wait would not be told.
+      const cut = setTimeout(() => server.closeAllConnections(), 500);
+      await closed;
+      clearTimeout(cut);
       await platform.close();
     },
   };

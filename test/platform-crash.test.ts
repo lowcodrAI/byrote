@@ -3,7 +3,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DATABASES } from "./helpers.js";
-import { KEY, onboard, rig, SECRET, unique } from "./platform-rig.js";
+import { heldDraft, KEY, onboard, rig, sameDraft, SECRET, unique } from "./platform-rig.js";
 
 const BIN = join(import.meta.dirname, "..", "bin", "byrote.js");
 let children: ChildProcess[] = [];
@@ -142,5 +142,46 @@ export default async function run(input: InputOf<typeof inputSchema>, { tools }:
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(r.sim.tenant(t).rows).toEqual([{ name: `Ada of ${t}` }]);
     expect(r.sim.calls.filter((call) => call.tenant === t && call.tool === "sheet.append")).toHaveLength(2);
+  }, 90_000);
+
+  it("holds a draft again whose send still waited, and sends it when it is confirmed again", async () => {
+    const r = await rig(database);
+    const t = `acme-${unique()}`;
+    const { id } = await heldDraft(r, t);
+    const { id: first } = await sameDraft(r, t, id);
+    const callback = (await r.platform.callback())!.url;
+    await new Promise((resolve) => r.server.close(resolve));
+    await r.platform.close();
+    r.platform = { close: async () => undefined } as never;
+    r.server = { close: (done: () => void) => done() } as never;
+
+    let writing = false;
+    r.sim.intercept = (call) => {
+      if (call.tool !== "sheet.append") return undefined;
+      writing = true;
+      return new Promise<never>(() => undefined);
+    };
+    const env = { BYROTE_SEND_LEASE_MS: "3000", BYROTE_JOBS_PER_TENANT: "1" };
+    const died = await serve(r.root, r.database, callback, env);
+    const api = (base: string, method: string, path: string, body?: unknown) => fetch(`${base}/v1/tenants/${t}${path}`, {
+      method, headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}),
+    }).then(async (response) => ({ status: response.status, body: (await response.json()) as any }));
+    expect((await api(died.base, "POST", `/code-first/${first}/send`, { by: "Ada" })).status).toBe(202);
+    await r.until(async () => writing, (yes) => yes, "the first send to reach its write");
+    expect((await api(died.base, "POST", `/code-first/${id}/send`, { by: "Ada" })).body).toMatchObject({ waiting: true });
+    died.child.kill("SIGKILL");
+    await new Promise((resolve) => died.child.once("exit", resolve));
+    r.sim.intercept = () => undefined;
+
+    const second = await serve(r.root, r.database, callback, env);
+    const draft = async (which: string) => (await api(second.base, "GET", `/code-first/${which}`)).body;
+    expect(await draft(id)).toMatchObject({ status: "sending" });
+    // Nothing reads the draft once the lease is over: the send itself finds out that its last sender is gone.
+    await new Promise((resolve) => setTimeout(resolve, 3_200));
+    const again = await api(second.base, "POST", `/code-first/${id}/send`, { by: "Ada" });
+    expect(again.status).toBe(202);
+    expect(await draft(first)).toMatchObject({ status: "failed", journal: [{ n: 0, status: "intent" }] });
+    await r.until(() => api(second.base, "GET", `/jobs/${again.body.job_id}`), (job) => job.body.status === "succeeded", "the send");
+    expect(r.sim.tenant(t).rows).toEqual([{ name: `Ada of ${t}` }, { name: `Grace of ${t}` }]);
   }, 90_000);
 });

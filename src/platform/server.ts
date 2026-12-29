@@ -1,6 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { Byrote } from "../byrote.js";
 import { DEEPEST, newId, sha256, toJson } from "../canonical.js";
 import { ByroteError, type ErrorCode } from "../errors.js";
 import { ZERO_USAGE } from "../llm/provider.js";
@@ -15,7 +14,7 @@ import type { Approval, Investigation, Json, Run, Step, Trace, Trigger, Verifica
 import { assertTrigger } from "../triggers/check.js";
 import { checkSignature, hookPayload } from "../triggers/webhook.js";
 import { VERSION } from "../version.js";
-import { TENANT_ID, type Platform, type TenantSettings } from "./platform.js";
+import { TENANT_ID, type JobOptions, type JobWork, type Platform, type TenantSettings } from "./platform.js";
 import { Seal, Unopened } from "./seal.js";
 
 export interface ServerOptions {
@@ -188,26 +187,32 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     if (!by) throw new ByroteError("INPUT_INVALID", "send { by: <who confirmed the writes> }");
     const { store } = await project(platform, request);
     const id = request.params.id!;
+    await expireSends(store);
     const found = await store.getDraft(id);
     if (!found) throw new ByroteError("NOT_FOUND", `there is no code-first draft ${id}`);
     // Claimed before any write leaves, under a lock: a second send of the same draft gets a 409, never a second write.
     // The claim is a lease, renewed while this process sends: a draft whose sender died is failed when next looked at.
     const holder = newId("snd");
-    const lease = () => ({ holder, until: Date.now() + sendLeaseMs });
-    if (!(await store.changeDraft(id, "held", (row) => ({ status: "sending", row: { ...row, outcome: { by }, journal: [], lease: lease() } })))) {
+    const lease = (waiting = false) => ({ holder, until: Date.now() + sendLeaseMs, ...(waiting ? { waiting } : {}) });
+    if (!(await store.changeDraft(id, "held", (row) => ({ status: "sending", row: { ...row, outcome: { by }, journal: [], lease: lease(true) } })))) {
       throw new ByroteError("STATE", `draft ${id} is ${(await store.getDraft(id))?.status ?? found.status}, not held`);
     }
-    const journal = (change: (entries: SendEntry[]) => SendEntry[]) => store.changeDraft(id, "sending", (row) => ({ status: "sending", row: { ...row, journal: change(row.journal), lease: lease() } }), holder);
+    const journal = (change: (entries: SendEntry[]) => SendEntry[]) => store.changeDraft(id, "sending", (row) => ({ status: "sending", row: { ...row, journal: change(row.journal), lease: lease(row.lease?.waiting) } }), holder);
     // From the claim on, not from the first write: a send that waits for its slot has a live sender too.
     const renew = setInterval(() => void journal((entries) => entries).catch(() => undefined), Math.max(250, Math.floor(sendLeaseMs / 3)));
     renew.unref();
     // A send that never began has written nothing, so the draft is held again and can be sent later.
+    const heldAgain = (row: DraftRow) => ({ status: "held", row: { ...row, outcome: null, lease: null } });
     const never = async () => {
       clearInterval(renew);
-      await store.changeDraft(id, "sending", (row) => ({ status: "held", row: { ...row, outcome: null, lease: null } }), holder);
+      await store.changeDraft(id, "sending", heldAgain, holder);
     };
-    return job(platform, request, "code-first-send", { draft_id: id }, async (byrote) => {
+    return job(platform, request, "code-first-send", { draft_id: id }, async (byrote, jobSlot) => {
       try {
+        // The one step between waiting and sending. It and a refusal take the same lock, so one of them comes first and the other finds out.
+        if (!(await store.changeDraft(id, "sending", (row) => ({ status: "sending", row: { ...row, lease: lease() } }), holder))) {
+          throw new ByroteError("STATE", `draft ${id} was refused, or taken back from a sender that gave no sign of life, while its send waited. Nothing was sent`);
+        }
         const { trace, compiled } = await byrote.sendCode(found.draft, {
           ...(trigger ? { trigger } : {}),
           journal: {
@@ -224,6 +229,12 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
             clearInterval(renew);
             await store.changeDraft(id, "sending", (row) => ({ status: "sent", row: { ...row, outcome: { by, trace_id: sent.id }, lease: null } }), holder);
           },
+          // The writes are out. What is left runs modules, and a model if they fail, so it waits its turn like any other job.
+          beforeCompile: async (sent) => {
+            await jobSlot().catch(() => {
+              throw new ByroteError("STATE", `the writes went out, and recording ${sent.id} has them, but the server stopped before it was compiled: compile it from that recording`);
+            });
+          },
         });
         const approvalId = compiled.report.status === "passed" ? await byrote.requestActivation(compiled.version, compiled.report) : null;
         return {
@@ -232,12 +243,12 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
         };
       } catch (error) {
         // Only a failure while sending leaves the draft failed, with what went out. It is never sent again.
-        await store.changeDraft(id, "sending", (row) => ({ status: "failed", row: { ...row, outcome: failedOutcome(row, by, (error as Error).message), lease: null } }), holder);
+        await store.changeDraft(id, "sending", (row) => (row.lease?.waiting ? heldAgain(row) : { status: "failed", row: { ...row, outcome: failedOutcome(row, by, (error as Error).message), lease: null } }), holder);
         throw withoutSecrets(error as Error, found.draft);
       } finally {
         clearInterval(renew);
       }
-    }, never);
+    }, { send: true, never });
   }, APPROVER);
   route("POST", t("/code-first/{id}/refuse"), async (platform, request) => {
     const { by } = (request.body ?? {}) as { by?: string };
@@ -245,7 +256,8 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     const id = request.params.id!;
     const found = await byrote.store.getDraft(id);
     if (!found) throw new ByroteError("NOT_FOUND", `there is no code-first draft ${id}`);
-    if (!(await byrote.store.changeDraft(id, "held", (row) => ({ status: "refused", row: { ...row, outcome: { by: by ?? null } } })))) {
+    // A confirmed send that waits for its slot has written nothing yet, so it can still be taken back.
+    if (!(await byrote.store.changeDraft(id, ["held", "sending"], (row, status) => (status === "held" || row.lease?.waiting ? { status: "refused", row: { ...row, outcome: { by: by ?? null }, lease: null } } : null)))) {
       throw new ByroteError("STATE", `draft ${id} is ${(await byrote.store.getDraft(id))?.status ?? found.status}, not held`);
     }
     return { body: draftOut(id, "refused", (await byrote.store.getDraft(id))!) };
@@ -508,8 +520,8 @@ async function handle(platform: Platform, routes: Route[], options: ServerOption
 }
 
 /** Answers at once: 202 with the job's id. `status` is `running` until a job has ended, and `waiting` says that it has not begun. */
-async function job(platform: Platform, request: Request, kind: string, detail: Json, work: (byrote: Byrote) => Promise<Json>, never?: () => Promise<unknown>): Promise<{ status: number; body: Json }> {
-  const { id, waiting } = await platform.job(request.params.tenant!, kind, detail, work, never);
+async function job(platform: Platform, request: Request, kind: string, detail: Json, work: JobWork, options?: JobOptions): Promise<{ status: number; body: Json }> {
+  const { id, waiting } = await platform.job(request.params.tenant!, kind, detail, work, options);
   return { status: 202, body: { job_id: id, status: "running", waiting } };
 }
 
@@ -566,7 +578,7 @@ async function diffToParent(store: Store, version: WorkflowVersion): Promise<str
 /** A send that stopped, as the draft keeps it: who sent it, why it stopped, and which writes went out. */
 const failedOutcome = (row: DraftRow, by: unknown, error: string): Json => ({ by: (by ?? null) as Json, error, ...(sendReport(row.draft, row.journal) as unknown as Record<string, Json>) });
 
-/** Fails each draft whose sender died while sending: on startup, and whenever a draft is read. */
+/** Fails each draft whose sender died while sending, and holds again one whose send still waited: on startup, and whenever a draft is read or sent. */
 export async function expireSends(store: Store): Promise<void> {
   await store.expireSending(Date.now(), (row) => failedOutcome(row, (row.outcome as { by?: string } | null)?.by, "the sender stopped while sending, so no write was sent again"));
 }

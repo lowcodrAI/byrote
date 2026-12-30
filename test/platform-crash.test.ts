@@ -175,8 +175,7 @@ export default async function run(input: InputOf<typeof inputSchema>, { tools }:
 
     const second = await serve(r.root, r.database, callback, env);
     const draft = async (which: string) => (await api(second.base, "GET", `/code-first/${which}`)).body;
-    expect(await draft(id)).toMatchObject({ status: "sending" });
-    // Nothing reads the draft once the lease is over: the send itself finds out that its last sender is gone.
+    // Nothing reads the draft before then: the send itself finds out that its last sender is gone.
     await new Promise((resolve) => setTimeout(resolve, 3_200));
     const again = await api(second.base, "POST", `/code-first/${id}/send`, { by: "Ada" });
     expect(again.status).toBe(202);

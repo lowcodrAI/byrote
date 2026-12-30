@@ -170,6 +170,23 @@ describe.each(DATABASES)("a confirmed send on %s", (database) => {
     }
   });
 
+  it("does not wait for another tenant's sends, whatever the total of jobs", async () => {
+    const { r, t, id, ended } = await setUp({ jobs: { perTenant: 1, total: 1, waiting: 4 } });
+    const other = `other-${unique()}`;
+    const theirs = await heldDraft(r, other);
+    const first = await stallSend(r, t, id);
+    try {
+      const sending = await theirs.send({ by: "Lin" });
+      expect(sending.body).toMatchObject({ waiting: false });
+      await r.until(async () => r.sim.tenant(other).rows.length, (n) => n === 2, "the other tenant's writes to go out", 5_000);
+      first.release();
+      expect(await ended(first.sending)).toMatchObject({ status: "succeeded" });
+      expect((await theirs.job(sending.body.job_id)).body).toMatchObject({ status: "succeeded" });
+    } finally {
+      first.release();
+    }
+  });
+
   it("keeps its recording when the server stops after the writes and before the verification", async () => {
     const { r, t, id, send, draft } = await setUp({ jobs: { perTenant: 1, total: 1, waiting: 4 } });
     const own = await stall(r, t);

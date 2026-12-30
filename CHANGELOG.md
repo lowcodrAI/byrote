@@ -16,11 +16,16 @@
 - `GET /jobs/{id}` and the answer that starts a job have a field `waiting`: true while the job has not begun. `status` stays `running` until the job has ended, so a client that waits on it needs no change.
 - The writes of a code-first draft that a person confirmed have slots of their own, for each tenant and outside the total, so no other tenant's work holds them up. The verification that follows waits for a job slot. While a send waits, `POST /code-first/{id}/refuse` still takes it back, and if the server stops or dies then, the draft is held again.
 
+### Changed
+
+- A read whose answer could not be checked, because the check ran out of time for instance, ends the run with a new code, `OUTPUT_UNCHECKED`, and no longer with `OUTPUT_DRIFT`. If you act on `OUTPUT_DRIFT`, look at whether you want both. The agent fallback takes over after either. For a write nothing changes: its answer is not checked, and a write that was made counts as made.
+
 ### Fixed
 
 - `PUT /config` marked the tenant's running jobs as failed, with "the server restarted while this job was running", though they went on and could still succeed.
 - A request that never ended, which takes no key, kept a server that was told to stop from closing its database and ending its work in order. Open requests now get half a second, and are then cut.
 - A job that ended while the database was away for a moment stayed `running` until the next start. Its end is now stored again, for up to 80 seconds.
+- On a busy machine a healthy run could fail with `OUTPUT_DRIFT`, though the tool had answered as always. The time limits on a JSON Schema (250 ms) and on a pattern in a policy (100 ms) were read from the clock, which runs on while other programs have the processor. They now count the processor time of byrote's process. A check that was cut off before it had its share starts over with more time, up to four times in all. A check that uses its share is still stopped, and with a processor core free for it that is at the same moment as before. A schema or a pattern that was cut off only because the machine was busy is no longer refused until the process ends. Two things to know: on a busy machine a slow schema or pattern can hold the server for longer than before (the [threat model](docs/threat-model.md) says how long), and what the process does on its other threads during a check counts as the check's, so a check that had to wait can still be refused as slow while they are at work.
 
 ## 0.5.0, 2026-12-27
 

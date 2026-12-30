@@ -69,6 +69,28 @@ describe.each(DATABASES)("running on %s", (database) => {
     expect((await runOnce(b)).error).toMatchObject({ code: "SCHEMA_DRIFT" });
   });
 
+  it("does not call it drift when the check of a read's answer did not finish, and never checks a write's", async () => {
+    const b = await bench();
+    // Compares every item with every other: seconds of work for the items below, and quick for the two of the recording.
+    const slow = { type: "object", properties: { items: { type: "array", uniqueItems: true, items: { type: "object" } } }, required: ["items"] };
+    await activate(b, SOURCE, { pin: (tools) => { for (const tool of tools) tool.outputSchema = slow; } });
+    const many = Array.from({ length: 16_000 }, (_, i) => ({ id: `r${i}`, cents: i }));
+    const { items } = b.world;
+    b.world.items = many;
+    const run = await runOnce(b);
+    expect(run).toMatchObject({ status: "failed", error: { code: "OUTPUT_UNCHECKED", step: "shop.list", message: "shop.list answered, but the check of its answer could not be finished: its schema takes longer than 250 ms on it" } });
+    expect(b.world.writes).toEqual([]);
+
+    // The same answer from a write: it was made, so it is journaled as made, once, and the run goes on.
+    b.world.items = items;
+    b.world.answer = (name) => ({ items: name === "shop.list" ? items : many });
+    const done = await runOnce(b);
+    expect(done).toMatchObject({ status: "completed", output: { rows: 2 } });
+    expect(b.world.writes.map((call) => (call.args as { id: string }).id)).toEqual(["a", "b"]);
+    expect((await b.project.store.listSteps(done.id)).map((step) => step.status)).toEqual(["done", "done", "done"]);
+    expect(await b.project.store.listApprovals({ kind: "in_doubt" })).toEqual([]);
+  });
+
   it("retries a read, not a write; an unanswered write becomes a question", async () => {
     const b = await bench();
     await activate(b);

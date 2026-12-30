@@ -27,13 +27,16 @@ export interface SchemaLimits {
   chars: number;
 }
 
+// Both in processor time: what other programs do with the machine does not count. See timed().
 /** A second bound, for a shape nobody measured: a schema within the limits that still takes this long is given up on. */
 const PREPARE_MS = 250;
 /** What one check of one value may take. A pattern that backtracks takes seconds, and so does uniqueItems on a long list. */
 const CHECK_MS = 250;
 const UNCHECKED = "value could not be checked";
-/** Whether a reason from validate() says that the value was not checked at all, and not that it is wrong. */
-export const unchecked = (reason: string): boolean => reason.startsWith(UNCHECKED);
+/** Not kept with the schema, as the other reasons are: it says nothing about it, and the next check may well finish. */
+const STARVED = `${UNCHECKED}: other programs kept the processor too busy`;
+/** Why the value was not checked at all, when a reason from validate() says that, and not that the value is wrong. Else null. */
+export const unchecked = (reason: string): string | null => (reason.startsWith(UNCHECKED) ? reason.slice(UNCHECKED.length + 2) : null);
 
 /**
  * Why a schema is too much to prepare, as the end of a sentence that starts with "its schema", or null.
@@ -87,16 +90,19 @@ addFormats(meta);
 const prepared = new WeakMap<JsonSchema, ValidateFunction | string>();
 /** Whether a schema carries a regular expression of its author's: when a check runs out of time, that is the likely reason. */
 const patterned = new WeakMap<JsonSchema, boolean>();
+/** Schemas that may fill in a default, and so change the value they check. */
+const defaulting = new WeakSet<JsonSchema>();
 /** Schemas whose check ran out of time once. They are not run again: each run would hold the thread for its whole allowance. */
 const tooSlow = new WeakSet<JsonSchema>();
 
-function hasPattern(node: unknown): boolean {
-  if (Array.isArray(node)) return node.some(hasPattern);
+function holds(node: unknown, keywords: string[]): boolean {
   if (typeof node !== "object" || node === null) return false;
-  return "pattern" in node || "patternProperties" in node || Object.values(node).some(hasPattern);
+  if (!Array.isArray(node) && keywords.some((keyword) => keyword in node)) return true;
+  return Object.values(node).some((child) => holds(child, keywords));
 }
 
-function prepare(schema: JsonSchema): ValidateFunction | string {
+/** The schema's check, or why it has none. Null when the machine was too busy to say. */
+function prepare(schema: JsonSchema): ValidateFunction | string | null {
   // Walked before anything else touches it: even a copy of a schema with a million keys takes its time.
   const problem = schemaProblem(schema);
   if (problem) return `${UNCHECKED}: its schema ${problem}`;
@@ -110,10 +116,11 @@ function prepare(schema: JsonSchema): ValidateFunction | string {
       addFormats(ajv);
       return ajv.compile(rest);
     });
-    patterned.set(schema, hasPattern(rest));
+    patterned.set(schema, holds(rest, ["pattern", "patternProperties"]));
+    if (holds(rest, ["default"])) defaulting.add(schema);
     return check;
   } catch (error) {
-    if (error instanceof OutOfTime) return `${UNCHECKED}: its schema takes longer than ${PREPARE_MS} ms to prepare`;
+    if (error instanceof OutOfTime) return error.starved ? null : `${UNCHECKED}: its schema takes longer than ${PREPARE_MS} ms to prepare`;
     // A reference to nowhere, a type that is no type: the compiler threw, and its caller would have had to catch it.
     return `${UNCHECKED}: its schema cannot be used: ${String((error as Error).message).slice(0, 300)}`;
   }
@@ -126,11 +133,9 @@ function prepare(schema: JsonSchema): ValidateFunction | string {
 export function validate(schema: JsonSchema, value: unknown, except?: (value: unknown) => boolean): string | null {
   if ((schema as unknown) === true) return null;
   if (typeof schema !== "object" || schema === null || Array.isArray(schema)) return `${UNCHECKED}: ${schema == null ? "it has no schema" : "its schema is not a JSON Schema: it is not an object"}`;
-  let check = prepared.get(schema);
-  if (check === undefined) {
-    check = prepare(schema);
-    prepared.set(schema, check);
-  }
+  const check = prepared.get(schema) ?? prepare(schema);
+  if (check === null) return STARVED;
+  prepared.set(schema, check);
   if (typeof check === "string") return check;
   // A schema can be a tenant's (its module's inputSchema, its server's tool schemas) and the value its module's:
   // `"pattern": "^(a+)+$"` against thirty characters holds this thread for seconds, and twice as long for each one
@@ -139,14 +144,24 @@ export function validate(schema: JsonSchema, value: unknown, except?: (value: un
     ? `${UNCHECKED}: a pattern in its schema takes longer than ${CHECK_MS} ms on it. Use one that does not backtrack`
     : `${UNCHECKED}: its schema takes longer than ${CHECK_MS} ms on it`;
   if (tooSlow.has(schema)) return slow;
-  const run = check;
+  // A check that is cut off has filled in some defaults and not others, and the next try has to judge the value as
+  // it came: a `not` or a `const` is read before the defaults beside it are filled in, and would see the last try's.
+  const fills = defaulting.has(schema) && typeof value === "object" && value !== null;
+  let tries = 0;
   try {
-    if (timed(CHECK_MS, () => run(value))) return null;
+    let filled = fills ? structuredClone(value) : value;
+    const valid = timed(CHECK_MS, () => {
+      if (fills && tries++ > 0) filled = structuredClone(value);
+      return check(filled);
+    });
+    if (fills) Object.assign(value, filled);
+    if (valid) return null;
     const errors = (check.errors ?? []).filter((error) => !except?.(valueAt(value, error.instancePath)));
     return errors.length ? explain(errors) : null;
   } catch (error) {
     // V8 builds a pattern's RegExp on first use: one within every limit can still be too large for it, and throw here.
     if (!(error instanceof OutOfTime)) return `${UNCHECKED}: its schema cannot be run: ${String((error as Error)?.message).slice(0, 300)}`;
+    if (error.starved) return STARVED;
     tooSlow.add(schema);
     return slow;
   }

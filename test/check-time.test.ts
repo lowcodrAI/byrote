@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { validate } from "../src/schema.js";
 import type { JsonSchema } from "../src/types.js";
-
-const ms = (work: () => void): number => {
-  const start = performance.now();
-  work();
-  return performance.now() - start;
-};
+import { processorMs } from "./helpers.js";
 
 // A pattern is not the only thing in a schema that takes long on a value its author chose.
 describe("a check that takes too long without any pattern", () => {
@@ -15,9 +10,9 @@ describe("a check that takes too long without any pattern", () => {
     const unique: JsonSchema = { type: "array", uniqueItems: true };
     const items = Array.from({ length: 16_000 }, (_, i) => ({ i }));
     let verdict: string | null = null;
-    expect(ms(() => (verdict = validate(unique, items)))).toBeLessThan(1500);
+    expect(processorMs(() => (verdict = validate(unique, items)))).toBeLessThan(1500);
     expect(verdict).toBe("value could not be checked: its schema takes longer than 250 ms on it");
-    expect(ms(() => (verdict = validate(unique, items)))).toBeLessThan(50);
+    expect(processorMs(() => (verdict = validate(unique, items)))).toBeLessThan(50);
     expect(verdict).toBe("value could not be checked: its schema takes longer than 250 ms on it");
   });
 

@@ -1,6 +1,6 @@
 import { canonical, sha256, signature, toJson } from "../canonical.js";
 import { capLimits, type Config } from "../config.js";
-import { completeTyped, effectHere, MISCALLED_HINT, type LlmRequest } from "../engine/runtime.js";
+import { completeTyped, effectHere, MISCALLED_HINT, outputMisfit, type LlmRequest } from "../engine/runtime.js";
 import { ByroteError, serializeError } from "../errors.js";
 import { addCost, type LlmProvider } from "../llm/provider.js";
 import type { ToolTransport } from "../mcp/transport.js";
@@ -93,8 +93,8 @@ export async function verify(options: VerifyOptions): Promise<VerificationReport
           if (decision.effect !== "allow") throw new ByroteError("POLICY_DENIED", `${call.name} needs approval, so it cannot run in a dry run`);
           tape.sequence.push(`${call.name}\n${canonical(call.args)}`);
           const output = await opts.live.invoke(decision.permit, call.name, call.args);
-          const drift = validate(tool!.outputSchema, structuredClone(output));
-          if (drift) throw new ByroteError("OUTPUT_DRIFT", `${call.name}: ${drift}`);
+          const misfit = outputMisfit(call.name, tool!.outputSchema, output);
+          if (misfit) throw new ByroteError(misfit.code, misfit.message);
           return output;
         }
         return tape.play(call.name, call.args, effect);

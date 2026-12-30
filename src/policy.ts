@@ -111,6 +111,7 @@ export function globMatch(pattern: string, name: string): boolean {
 /** A rule could not be evaluated in the time it is allowed. */
 class Undecided extends Error {}
 
+/** In processor time: what other programs do with the machine does not count. See timed(). */
 const PATTERN_MS = 100;
 /** Matchers whose pattern ran out of time once. They are not run again: each run would hold the thread for its whole allowance. */
 const tooSlow = new WeakSet<ArgMatcher>();
@@ -127,6 +128,8 @@ function patternTest(matcher: ArgMatcher, text: string): boolean {
     return timed(PATTERN_MS, () => regex.test(text));
   } catch (error) {
     if (!(error instanceof OutOfTime)) throw error;
+    // The call is denied, and the pattern is not to blame: the next call tries it again.
+    if (error.starved) throw new Undecided(`other programs kept the processor too busy to try the pattern ${JSON.stringify(matcher.matches)} on this argument`);
     tooSlow.add(matcher);
     throw slow();
   }

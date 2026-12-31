@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Store } from "../src/store.js";
 import type { Trace } from "../src/types.js";
 import { DATABASES, open, SOURCE, stubProvider } from "./helpers.js";
-import { onboard, rig, runToEnd, unique, type Rig } from "./platform-rig.js";
+import { onboard, rig, runToEnd, stall, unique, type Rig } from "./platform-rig.js";
 
 afterEach(() => void vi.restoreAllMocks());
 
@@ -19,8 +19,8 @@ async function copies(r: Rig, tenant: string, count: number, padding = 0): Promi
 }
 
 describe.each(DATABASES)("what one compile reads, on %s", (database) => {
-  const setUp = async (recordings?: { count: number; bytes: number }) => {
-    const r = await rig(database, recordings ? { recordings } : {});
+  const setUp = async (recordings?: { count: number; bytes: number }, slots?: { perTenant: number; total: number; waiting: number }) => {
+    const r = await rig(database, { ...(recordings ? { recordings } : {}), ...(slots ? { jobs: slots } : {}) });
     const t = `acme-${unique()}`;
     await onboard(r, t);
     const reads = vi.spyOn(Store.prototype, "getTrace");
@@ -115,6 +115,41 @@ describe.each(DATABASES)("what one compile reads, on %s", (database) => {
     // At the limit, not past it.
     expect((await r.api("DELETE", `/v1/tenants/${t}/workflows/${WORKFLOW}/recordings/${ids[0]}`)).status).toBeLessThan(300);
     expect((await repair()).status).toBe(202);
+  });
+
+  it("is measured again when a compile that waited begins", async () => {
+    const { r, t, compile, ended } = await setUp({ count: 2, bytes: 1 << 20 }, { perTenant: 1, total: 4, waiting: 4 });
+    const { store } = await r.platform.tenant(t);
+    const ids = await copies(r, t, 3);
+    await store.addRecordings(WORKFLOW, [ids[0]!]);
+    const before = await stall(r, t);
+    try {
+      await before.start();
+      const waits = await compile({ trace_id: ids[1]! });
+      expect(waits).toMatchObject({ status: 202, body: { waiting: true } });
+      await store.addRecordings(WORKFLOW, [ids[2]!]);
+      before.release();
+      expect(await ended(waits.body.job_id)).toMatchObject({ status: "failed", error: { code: "TOO_LARGE", message: expect.stringContaining("3 recordings, and the limit is 2") } });
+    } finally {
+      before.release();
+    }
+  });
+
+  it("goes to the model the tenant has when the compile begins, not when it was asked for", async () => {
+    const { r, t, compile, ended } = await setUp(undefined, { perTenant: 1, total: 4, waiting: 4 });
+    const [id] = await copies(r, t, 1);
+    const before = await stall(r, t);
+    try {
+      await before.start();
+      const waits = await compile({ trace_id: id, only: true });
+      expect(waits).toMatchObject({ status: 202, body: { waiting: true } });
+      expect((await r.api("PUT", `/v1/tenants/${t}/config`, { policy: { rules: [{ tool: "*", effect: "allow" }] }, llm: "byrote" })).status).toBe(200);
+      before.release();
+      // The rig's own provider answers nothing, and says so. The platform's model would have.
+      expect(await ended(waits.body.job_id)).toMatchObject({ status: "failed", error: { message: expect.stringContaining("the stub model was not expected to be called") } });
+    } finally {
+      before.release();
+    }
   });
 
   it("lets others have a turn between two recordings", async () => {

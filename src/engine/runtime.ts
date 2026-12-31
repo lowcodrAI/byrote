@@ -7,7 +7,7 @@ import { addCost, totalInput, type LlmProvider } from "../llm/provider.js";
 import { AnswerRefused, ToolAsks, ToolFailure, type ToolTransport } from "../mcp/transport.js";
 import { authorize, type Permit, type PolicyContext } from "../policy.js";
 import { runSandboxed, StepFailure, Suspend, type BridgeCall } from "../sandbox/host.js";
-import { validate } from "../schema.js";
+import { unchecked, validate } from "../schema.js";
 import type { Store } from "../store.js";
 import type { Approval, Attempt, Effect, Json, JsonSchema, PinnedTool, Run, Step, ToolDef, WorkflowVersion } from "../types.js";
 import type { DurableEngine, DurableStep } from "./engine.js";
@@ -515,9 +515,9 @@ class Journal {
       });
     }
 
-    // A read with a new shape stops the run before the script acts on it.
-    const drift = effect === "read" && pinned ? validate(pinned.outputSchema, structuredClone(output)) : null;
-    if (drift) return this.fail(seq, "intent", { code: "OUTPUT_DRIFT", message: `${call.name} returned a different shape than it did when recorded: ${drift}`, details: { output } });
+    // A read with a new shape, or one whose shape nobody could check, stops the run before the script acts on it.
+    const misfit = effect === "read" && pinned ? outputMisfit(call.name, pinned.outputSchema, output) : null;
+    if (misfit) return this.fail(seq, "intent", { ...misfit, details: { output } });
     await store.moveStep(this.run.id, seq, "intent", { status: "done", output });
     return { ok: output };
   }
@@ -870,10 +870,20 @@ const clip = (value: Json | undefined): string => {
 
 /** Errors the script may not swallow: the run itself is no longer trustworthy. */
 // A script may catch a tool failure, but not these: a lost connection is the user's to fix, then resume.
-const FATAL = new Set<SerializedError["code"]>(["NON_DETERMINISM", "OUTPUT_DRIFT", "TOOL_AUTH"]);
+const FATAL = new Set<SerializedError["code"]>(["NON_DETERMINISM", "OUTPUT_DRIFT", "OUTPUT_UNCHECKED", "TOOL_AUTH"]);
 
 /** Failures an agent may finish the run after. Never a lost connection, a denial or a rejection: those are a person's. */
-const FALLS_BACK = new Set<SerializedError["code"]>(["OUTPUT_DRIFT", "SCRIPT_ERROR", "TOOL_ERROR"]);
+const FALLS_BACK = new Set<SerializedError["code"]>(["OUTPUT_DRIFT", "OUTPUT_UNCHECKED", "SCRIPT_ERROR", "TOOL_ERROR"]);
+
+/** What is wrong with what a read returned, or null. A check that did not finish says nothing about the tool, and must not read as drift. */
+export function outputMisfit(tool: string, schema: JsonSchema, output: Json): Pick<SerializedError, "code" | "message"> | null {
+  const problem = validate(schema, structuredClone(output));
+  if (problem === null) return null;
+  const why = unchecked(problem);
+  return why === null
+    ? { code: "OUTPUT_DRIFT", message: `${tool} returned a different shape than it did when recorded: ${problem}` }
+    : { code: "OUTPUT_UNCHECKED", message: `${tool} answered, but the check of its answer could not be finished: ${why}` };
+}
 
 interface StepUsage {
   inputTokens: number;

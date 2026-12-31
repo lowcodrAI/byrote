@@ -164,6 +164,8 @@ describe.each(["isolated-vm", "quickjs"] as const)("the %s sandbox", (driver) =>
 
   it("reports an ordinary error as the script's own", async () => {
     await expect(run(`throw Object.assign(new Error("boom"), { code: "INTEGRITY" });`)).rejects.toMatchObject({ code: "SCRIPT_ERROR", message: "boom" });
+    // This one says that the script is not to blame, so the script may not say it.
+    await expect(run(`throw Object.assign(new Error("boom"), { code: "OUTPUT_UNCHECKED" });`)).rejects.toMatchObject({ code: "SCRIPT_ERROR", message: "boom" });
   });
 });
 

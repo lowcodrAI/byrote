@@ -125,19 +125,23 @@ export class Byrote {
     return draft;
   }
 
-  /** The second half: a person confirmed the draft's writes. They go out once, and the run is compiled from the draft's module. */
-  async sendCode(draft: CodeFirstDraft, options: Pick<CompileOptions, "trigger"> & { onCompile?: CompileOptions["onProgress"]; onSent?(trace: Trace): Promise<void>; journal?: SendJournal } = {}): Promise<{ trace: Trace; compiled: CompileResult }> {
+  /**
+   * The second half: a person confirmed the draft's writes. They go out once, and the run is compiled from the draft's module.
+   * `beforeCompile` is awaited once the recording is stored: a server waits there for a slot, with nothing left to lose.
+   */
+  async sendCode(draft: CodeFirstDraft, options: Pick<CompileOptions, "trigger"> & { onCompile?: CompileOptions["onProgress"]; onSent?(trace: Trace): Promise<void>; beforeCompile?(trace: Trace): Promise<void>; journal?: SendJournal } = {}): Promise<{ trace: Trace; compiled: CompileResult }> {
     if (options.trigger !== undefined) assertTrigger(options.trigger);
     const trace = await sendCodeFirst(draft, { transport: await this.tools(), config: this.config, ...(options.journal ? { journal: options.journal } : {}) });
     await options.onSent?.(trace);
     return { trace, compiled: await this.compileCodeFirst(trace, draft.source, { name: draft.name, ...options }) };
   }
 
-  private async compileCodeFirst(trace: Trace, source: string, options: { name: string } & Pick<CompileOptions, "trigger"> & { onCompile?: CompileOptions["onProgress"] }): Promise<CompileResult> {
+  private async compileCodeFirst(trace: Trace, source: string, options: { name: string } & Pick<CompileOptions, "trigger"> & { onCompile?: CompileOptions["onProgress"]; beforeCompile?(trace: Trace): Promise<void> }): Promise<CompileResult> {
     if (!trace.calls.some((call) => call.error === undefined)) {
       throw new ByroteError("STATE", "the module made no successful tool call, so there is nothing to verify");
     }
     await this.store.saveTrace(trace);
+    await options.beforeCompile?.(trace);
     const traces = [trace];
     const compiled = await compile({
       traces, name: options.name, provider: await this.provider("compile"), config: this.config, store: this.store, start: source,

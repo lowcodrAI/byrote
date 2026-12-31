@@ -7,6 +7,7 @@ export type ErrorCode =
   | "TOOL_INPUT_INVALID"
   | "SCHEMA_DRIFT"
   | "OUTPUT_DRIFT"
+  | "OUTPUT_UNCHECKED"
   | "INPUT_INVALID"
   | "LLM_OUTPUT_INVALID"
   | "LLM_ERROR"
@@ -26,6 +27,7 @@ export type ErrorCode =
   | "TOOL_AUTH"
   | "RECORDING_REFUSED"
   | "TOO_LARGE"
+  | "TOO_MANY_JOBS"
   | "UNAUTHORIZED"
   | "FORBIDDEN";
 

@@ -26,7 +26,7 @@ A repair takes a person. Until it is approved, a workflow can let an agent finis
 { "onFailure": { "*": "fail", "payouts-to-sheet": "agent" } }
 ```
 
-When the script stops with `OUTPUT_DRIFT`, `SCRIPT_ERROR` or `TOOL_ERROR`, the rest of the run goes to an agent. It gets the task, the run's input, the script, the journal so far and the failure.
+When the script stops with `OUTPUT_DRIFT`, `OUTPUT_UNCHECKED`, `SCRIPT_ERROR` or `TOOL_ERROR`, the rest of the run goes to an agent. It gets the task, the run's input, the script, the journal so far and the failure.
 
 - It has the tools this version was granted, and nothing else. The [policy](./policy) applies to each call: a denied tool stays denied, and a write that needs a person's approval is refused, not asked.
 - Writes the script already made are answered from the journal, when the agent asks for the same tool with the same arguments: one answer for each time the script made it. See the limit below.
@@ -67,6 +67,7 @@ A repeated write is caught only when the tool and its arguments match a write in
 | --- | --- |
 | `SCHEMA_DRIFT` | a tool changed its input schema, is gone, or writes where the version was compiled as read-only. Stopped before the first call |
 | `OUTPUT_DRIFT` | a read returned a result that lacks a recorded field, or has it as another type. An added field is not drift |
+| `OUTPUT_UNCHECKED` | a read returned a result, and the check of its shape could not be finished. The message says why: other programs kept the processor busy, the check takes too long on this result, or the version's schema for it cannot be used (too large, missing, or not a JSON Schema). It says nothing about the tool |
 | `TOOL_ERROR` | the tool answered with an error. A write may have been made all the same |
 | `TOOL_UNAVAILABLE` | the server could not be reached after three tries |
 | `SCRIPT_ERROR` | the module threw |

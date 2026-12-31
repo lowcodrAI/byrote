@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { evaluate, globMatch } from "../src/policy.js";
 import { validate } from "../src/schema.js";
 import type { PolicyRule } from "../src/types.js";
+import { processorMs } from "./helpers.js";
 
 // A tenant writes the pattern and its module chooses the text. Both are matched on the thread that serves
 // every tenant, so a match must end: thirty characters hold `^(a+)+$` for seconds, and each one more doubles it.
@@ -16,14 +17,12 @@ describe("a pattern in a policy", () => {
     const rules: PolicyRule[] = [{ tool: "crm.contacts", effect: "allow", args: { q: { matches: BACKTRACKS } } }];
     const context = { policy: { rules, defaults: { read: "ask" as const } }, granted: null };
     expect(evaluate(call("aaa"), context).effect).toBe("allow");
-    const started = performance.now();
-    const slow = evaluate(call(thirty), context);
+    let slow = evaluate(call("aaa"), context);
+    expect(processorMs(() => (slow = evaluate(call(thirty), context)))).toBeLessThan(2_000);
     expect(slow.effect).toBe("deny");
     expect(slow.reason).toMatch(/takes longer than 100 ms/);
-    expect(performance.now() - started).toBeLessThan(2_000);
-    const again = performance.now();
-    expect(evaluate(call(`a${thirty}`), context).effect).toBe("deny");
-    expect(performance.now() - again).toBeLessThan(50);
+    expect(processorMs(() => (slow = evaluate(call(`a${thirty}`), context)))).toBeLessThan(50);
+    expect(slow.effect).toBe("deny");
   });
 
   it("matches as before when the pattern is quick", () => {
@@ -62,12 +61,11 @@ describe("a pattern in a JSON Schema", () => {
     const schema = { type: "object", properties: { q: { type: "string", pattern: BACKTRACKS } }, required: ["q"] };
     expect(validate(schema, { q: "aaa" })).toBeNull();
     expect(validate(schema, { q: "b" })).toBe(`value.q must match pattern "${BACKTRACKS}"`);
-    const started = performance.now();
-    expect(validate(schema, { q: thirty })).toMatch(/a pattern in its schema takes longer than 250 ms/);
-    expect(performance.now() - started).toBeLessThan(2_000);
-    const again = performance.now();
-    expect(validate(schema, { q: `a${thirty}` })).toMatch(/takes longer than 250 ms/);
-    expect(performance.now() - again).toBeLessThan(50);
+    let verdict: string | null = null;
+    expect(processorMs(() => (verdict = validate(schema, { q: thirty })))).toBeLessThan(2_000);
+    expect(verdict).toMatch(/a pattern in its schema takes longer than 250 ms/);
+    expect(processorMs(() => (verdict = validate(schema, { q: `a${thirty}` })))).toBeLessThan(50);
+    expect(verdict).toMatch(/takes longer than 250 ms/);
   });
 
   it("checks other schemas as before", () => {

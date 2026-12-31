@@ -106,7 +106,8 @@ describe.each(DATABASES)("what one compile reads, on %s", (database) => {
     await store.addRecordings(WORKFLOW, ids);
     r.sim.intercept = (call) => (call.tenant === t && call.tool === "sheet.append" ? { error: { message: "the sheet is full" } } : undefined);
     await runToEnd(r, t);
-    const [investigation] = (await r.api("GET", `/v1/tenants/${t}/investigations`)).body.items;
+    // The run's end is stored before its investigation: wait for the second.
+    const [investigation] = (await r.until(() => r.api("GET", `/v1/tenants/${t}/investigations`), (found) => found.body.items.length === 1, "the investigation")).body.items;
     const repair = () => r.api("POST", `/v1/tenants/${t}/investigations/${investigation.id}/repair`, {});
     reads.mockClear();
     expect(await repair()).toMatchObject({ status: 413, body: { code: "TOO_LARGE", detail: expect.stringContaining("3 recordings, and the limit is 2. Drop some") } });

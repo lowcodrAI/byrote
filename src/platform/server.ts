@@ -267,12 +267,14 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
   route("POST", t("/workflows/{name}/compile"), async (platform, request) => {
     const asked = await project(platform, request);
     const { trace_id: traceId, trace_ids: traceIds, only, trigger } = (request.body ?? {}) as { trace_id?: string; trace_ids?: string[]; only?: boolean; trigger?: Trigger };
-    const refs = [...(traceId ? [traceId] : []), ...(Array.isArray(traceIds) ? traceIds.map(String) : [])];
+    const refs = [...new Set([...(traceId ? [traceId] : []), ...(Array.isArray(traceIds) ? traceIds.map(String) : [])])];
     if (refs.length === 0) throw new ByroteError("INPUT_INVALID", "send { trace_id } or { trace_ids }");
     if (trigger != null) assertTrigger(trigger);
-    for (const ref of refs) await asked.trace(ref);
+    const from = { name: request.params.name!, ...(only === true ? { only: true } : {}) };
+    // A recording that is not there, or too much to read, is this request's answer and not a job's.
+    await asked.compilesFrom(refs, from);
     return job(platform, request, "compile", { trace_ids: refs }, async (byrote) => {
-      const result = await byrote.compile(refs, { name: request.params.name!, ...(only === true ? { only: true } : {}), ...(trigger ? { trigger } : {}) });
+      const result = await byrote.compile(refs, { ...from, ...(trigger ? { trigger } : {}) });
       const approvalId = result.report.status === "passed" ? await byrote.requestActivation(result.version, result.report) : null;
       return {
         version: result.version.version, verification: result.report.status, approval_id: approvalId, cost_usd: result.costUsd, tries: result.tries,
@@ -322,17 +324,13 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     };
   });
   route("GET", t("/workflows/{name}/recordings"), async (platform, request) => {
-    const traces = await (await project(platform, request)).recordings(request.params.name!);
-    return {
-      body: {
-        items: traces.map((trace) => ({
-          id: trace.id, started_at: trace.startedAt, calls: trace.calls.length,
-          writes: trace.calls.filter((call) => call.effect === "write" && call.error === undefined).length,
-          run_id: trace.run?.id ?? null, completed_by: trace.run ? trace.run.completedBy ?? null : null,
-        })),
-        next_cursor: null,
-      },
-    };
+    const { store } = await project(platform, request);
+    const items = await store.readTraces((await store.recordingSizes(request.params.name!)).map(({ id }) => id), (trace) => ({
+      id: trace.id, started_at: trace.startedAt, calls: trace.calls.length,
+      writes: trace.calls.filter((call) => call.effect === "write" && call.error === undefined).length,
+      run_id: trace.run?.id ?? null, completed_by: trace.run ? trace.run.completedBy ?? null : null,
+    }));
+    return { body: { items, next_cursor: null } };
   });
   route("DELETE", t("/workflows/{name}/recordings/{id}"), async (platform, request) => {
     const dropped = await (await project(platform, request)).store.dropRecording(request.params.name!, request.params.id!);
@@ -438,7 +436,9 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     body: { items: (await (await project(platform, request)).store.listInvestigations()).map(investigationOut), next_cursor: null },
   }));
   route("POST", t("/investigations/{id}/repair"), async (platform, request) => {
-    if (!(await (await project(platform, request)).store.getInvestigation(request.params.id!))) throw new ByroteError("NOT_FOUND", `there is no investigation ${request.params.id}`);
+    const asked = await project(platform, request);
+    if (!(await asked.store.getInvestigation(request.params.id!))) throw new ByroteError("NOT_FOUND", `there is no investigation ${request.params.id}`);
+    await asked.repairsFrom(request.params.id!);
     return job(platform, request, "repair", { investigation_id: request.params.id! }, async (byrote) => {
       const result = await byrote.repair(request.params.id!);
       return { version: result.version.version, verification: result.report.status, approval_id: result.approvalId };

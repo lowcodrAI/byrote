@@ -15,6 +15,7 @@ BYROTE_API_KEY=$(openssl rand -hex 24) npx byrote server --port 8321
 | `BYROTE_JOBS_PER_TENANT`, `BYROTE_JOBS_TOTAL` | Concurrent jobs (compile, verify, repair, code-first), per tenant (2) and in all (16). Eight busy tenants keep the others waiting: set the total to tenants times the first number. Confirmed sends have slots of their own, outside the total |
 | `BYROTE_JOBS_WAITING` | Jobs one tenant may have waiting (20), and as many sends; over it, 429 `TOO_MANY_JOBS` |
 | `BYROTE_MAX_BODY_BYTES`, `BYROTE_MAX_OUTPUT_BYTES` | 1 MiB each by default; over it, 413 `TOO_LARGE` |
+| `BYROTE_MAX_RECORDINGS`, `BYROTE_MAX_RECORDINGS_BYTES` | Recordings one compile or repair may read, the workflow's earlier ones among them (100, 32 MiB in all); over it, 413 `TOO_LARGE` |
 | `BYROTE_SANDBOX` | `isolated-vm` or `quickjs` to require one |
 | `BYROTE_ALLOW_PRIVATE_URLS` | `1` lets a tenant's MCP URL point at a private address |
 

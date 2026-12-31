@@ -19,6 +19,11 @@ import { verify, type VerifyOptions } from "./verify/verify.js";
 import { assertTrigger } from "./triggers/check.js";
 import { Worker, type WorkerEvent } from "./triggers/worker.js";
 
+export interface RecordingLimits {
+  count: number;
+  bytes: number;
+}
+
 export interface OpenOptions {
   root?: string;
   config?: Partial<Config>;
@@ -36,6 +41,8 @@ export interface OpenOptions {
   providers?: (role: keyof Config["llm"]) => LlmProvider | null;
   /** Holds each run attempt until it may go: a platform's concurrency caps. */
   gate?: <T>(fn: () => Promise<T>) => Promise<T>;
+  /** The most that one compile or repair may read: a platform's, whose tenants share a thread. None on your own machine. */
+  recordingLimits?: RecordingLimits;
   /** A trigger set outside the version, by a platform. Null keeps the version's own. */
   triggerFor?: (workflow: string) => Promise<Trigger | null>;
 }
@@ -178,17 +185,39 @@ export class Byrote {
   async compile(refs: string | string[], options: Pick<CompileOptions, "name" | "trigger" | "maxTries" | "onProgress"> & { only?: boolean } = {}): Promise<CompileResult> {
     const { only, ...rest } = options;
     if (options.trigger !== undefined) assertTrigger(options.trigger);
-    const given = await Promise.all((Array.isArray(refs) ? refs : [refs]).map((ref) => this.trace(ref)));
-    if (given.length === 0) throw new ByroteError("INPUT_INVALID", "name at least one recording to compile");
-    const name = options.name ?? given[0]!.name;
-    const earlier = only ? [] : await this.store.recordings(name);
-    const traces = [...earlier, ...given.filter((trace, i) => !earlier.some((each) => each.id === trace.id) && given.findIndex((each) => each.id === trace.id) === i)];
+    const { name, ids } = await this.compilesFrom(refs, options);
+    const traces = await this.store.readTraces(ids);
+    if (traces.length < ids.length) throw new ByroteError("NOT_FOUND", `a recording of ${name} was erased while it was being read`);
     const result = await compile({
       ...rest, traces, provider: await this.provider("compile"), config: this.config, store: this.store,
       verify: async (version) => this.save(version, await verify({ version, traces, config: this.config, llm: () => this.provider("step") })),
     });
     if (result.report.status === "passed") await this.keepRecordings(name, result.version.traceIds);
     return result;
+  }
+
+  /**
+   * What `compile` would read: each recording once, the workflow's earlier ones first. Only their sizes are looked at, so
+   * a platform can refuse a request that names too much for next to nothing, before it takes the request on.
+   */
+  async compilesFrom(refs: string | string[], options: { name?: string; only?: boolean } = {}): Promise<{ name: string; ids: string[] }> {
+    const wanted = [...new Set(Array.isArray(refs) ? refs : [refs])];
+    if (wanted.length === 0) throw new ByroteError("INPUT_INVALID", "name at least one recording to compile");
+    const limits = this.options.recordingLimits;
+    if (limits && wanted.length > limits.count) throw new ByroteError("TOO_LARGE", `this names ${wanted.length} recordings, and one compile reads at most ${limits.count}`);
+    const found = await this.store.traceSizes(wanted);
+    const given = wanted.map((ref) => found.get(ref) ?? noRecording(ref));
+    const name = options.name ?? given[0]!.name;
+    return { name, ids: this.withinLimits(name, [...(options.only ? [] : await this.store.recordingSizes(name)), ...given]) };
+  }
+
+  private withinLimits(workflow: string, recordings: { id: string; bytes: number }[], advice = `Name fewer, drop some of the workflow's recordings, or compile with "only", which leaves its earlier ones out`): string[] {
+    const sizes = new Map(recordings.map(({ id, bytes }) => [id, bytes]));
+    const bytes = [...sizes.values()].reduce((sum, each) => sum + each, 0);
+    const { count: most, bytes: mostBytes } = this.options.recordingLimits ?? { count: Infinity, bytes: Infinity };
+    const over = sizes.size > most ? `${sizes.size} recordings, and the limit is ${most}` : bytes > mostBytes ? `${bytes} bytes of recordings, and the limit is ${mostBytes}` : null;
+    if (over) throw new ByroteError("TOO_LARGE", `for ${workflow} this would read ${over}. ${advice}`);
+    return [...sizes.keys()];
   }
 
   private keepRecordings(workflow: string, traceIds: string[]): Promise<void> {
@@ -203,7 +232,9 @@ export class Byrote {
   /** Checks a version and stores the verdict. `live` adds the dry run on real data. */
   async verify(workflow: string, options: { version?: number; live?: boolean } & Pick<VerifyOptions, "onCheck"> = {}): Promise<{ version: WorkflowVersion; report: VerificationReport; approvalId: string | null }> {
     const version = await this.version(workflow, options.version);
-    const traces = await Promise.all(version.traceIds.map((id) => this.trace(id)));
+    const traces = await this.store.readTraces(version.traceIds);
+    const gone = version.traceIds.find((id) => !traces.some((trace) => trace.id === id));
+    if (gone) noRecording(gone);
     const report = await verify({
       version, traces, config: this.config, llm: () => this.provider("step"),
       ...(options.live ? { live: await this.tools() } : {}),
@@ -244,6 +275,7 @@ export class Byrote {
   }
 
   async repair(investigationId: string, onProgress?: (message: string) => void, options: { addRun?: boolean } = {}): Promise<Repair & { approvalId: string }> {
+    await this.repairsFrom(investigationId);
     const result = await repair({
       store: this.store, investigationId, provider: await this.provider("compile"), transport: await this.tools(),
       verify: async (version, traces) => this.save(version, await verify({ version, traces, config: this.config, llm: () => this.provider("step") })),
@@ -252,6 +284,12 @@ export class Byrote {
     });
     if (options.addRun !== false) await this.keepRecordings(result.version.workflow, result.version.traceIds);
     return { ...result, approvalId: await this.requestActivation(result.version, result.report) };
+  }
+
+  /** What `repair` would read: the workflow's recordings. Only their sizes are looked at, so a platform can refuse before it takes the request on. */
+  async repairsFrom(investigationId: string): Promise<void> {
+    const found = await this.store.getInvestigation(investigationId);
+    if (found) this.withinLimits(found.workflow, await this.store.recordingSizes(found.workflow), "Drop some of the workflow's recordings, or raise the limit");
   }
 
   async worker(onEvent?: (event: WorkerEvent) => void): Promise<Worker> {
@@ -268,9 +306,7 @@ export class Byrote {
   }
 
   async trace(ref: string): Promise<Trace> {
-    const trace = await this.store.getTrace(ref);
-    if (!trace) throw new ByroteError("NOT_FOUND", `there is no recording called ${ref}`);
-    return trace;
+    return (await this.store.getTrace(ref)) ?? noRecording(ref);
   }
 
   /** Erases this tenant: every row, and the durable engine's records. The project is closed afterwards. */
@@ -287,4 +323,8 @@ export class Byrote {
     else if (this.transport) await (await this.transport.catch(() => null))?.close();
     if (!this.options.store) await this.store.close();
   }
+}
+
+function noRecording(ref: string): never {
+  throw new ByroteError("NOT_FOUND", `there is no recording called ${ref}`);
 }

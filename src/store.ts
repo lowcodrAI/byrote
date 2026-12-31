@@ -81,27 +81,63 @@ export class Store {
    * passes verification, so a bad recording never weighs on the next compile.
    */
   async recordings(workflow: string): Promise<Trace[]> {
+    return this.readTraces((await this.recordingSizes(workflow)).map(({ id }) => id));
+  }
+
+  /** Which recordings those are, and how large, without reading one. */
+  async recordingSizes(workflow: string): Promise<{ id: string; bytes: number }[]> {
     const rows = await this.db.query(
-      `SELECT t.body FROM br_workflow_traces r JOIN br_traces t ON t.tenant_id = r.tenant_id AND t.id = r.trace_id
+      `SELECT t.id, octet_length(t.body) AS bytes FROM br_workflow_traces r JOIN br_traces t ON t.tenant_id = r.tenant_id AND t.id = r.trace_id
        WHERE r.tenant_id = $1 AND r.workflow = $2 ORDER BY r.added_at, t.created_at, t.id`,
       [this.tenant, workflow],
     );
-    if (rows.length) return rows.map((row) => cleanRecording(dec<Trace>(row.body)));
+    if (rows.length) return rows.map((row) => ({ id: String(row.id), bytes: Number(row.bytes) }));
     // Nothing joined yet: the active version's recordings, or else the first recording of the latest version.
     const active = await this.activeVersion(workflow);
     const latest = active ?? (await this.latestVersion(workflow));
     if (latest === null) return [];
     const version = await this.getVersion(workflow, latest);
     const ids = active !== null ? version.traceIds : version.traceIds.slice(0, 1);
-    return (await Promise.all(ids.map((id) => this.getTrace(id)))).filter((trace): trace is Trace => trace !== null);
+    const sizes = await this.traceSizes(ids);
+    return ids.flatMap((id) => sizes.get(id) ?? []);
+  }
+
+  /** The recording each ref names, by its id or else the latest of that name, and how large it is, without reading one. */
+  async traceSizes(refs: string[]): Promise<Map<string, { id: string; name: string; bytes: number }>> {
+    const found = new Map<string, { id: string; name: string; bytes: number }>();
+    // Names have no index, so they are looked for once, for all refs together, and only when no id matches.
+    for (const column of ["id", "name"] as const) {
+      const wanted = [...new Set(refs)].filter((ref) => !found.has(ref));
+      if (wanted.length === 0) break;
+      const rows = await this.db.query(
+        `SELECT id, name, octet_length(body) AS bytes FROM br_traces
+         WHERE tenant_id = $1 AND ${column} IN (${wanted.map((_, i) => `$${i + 2}`).join(", ")})${column === "name" ? " ORDER BY created_at DESC" : ""}`,
+        [this.tenant, ...wanted],
+      );
+      for (const row of rows) if (!found.has(String(row[column]))) found.set(String(row[column]), { id: String(row.id), name: String(row.name), bytes: Number(row.bytes) });
+    }
+    return found;
+  }
+
+  /**
+   * One after the other: each is parsed and cleaned on the thread that every tenant of a platform shares, so whoever
+   * else has work gets a turn in between. `keep` says what to hold on to of each. One that was erased meanwhile is left out.
+   */
+  async readTraces<T = Trace>(ids: string[], keep: (trace: Trace) => T = (trace) => trace as T): Promise<T[]> {
+    const kept: T[] = [];
+    for (const id of ids) {
+      if (kept.length) await new Promise((resolve) => setImmediate(resolve));
+      const trace = await this.getTrace(id);
+      if (trace) kept.push(keep(trace));
+    }
+    return kept;
   }
 
   /** By id, or the latest trace recorded under a name. */
   async getTrace(ref: string): Promise<Trace | null> {
-    const [row] = await this.db.query(
-      `SELECT body FROM br_traces WHERE tenant_id = $1 AND (id = $2 OR name = $2) ORDER BY created_at DESC LIMIT 1`,
-      [this.tenant, ref],
-    );
+    const found = (await this.traceSizes([ref])).get(ref);
+    if (!found) return null;
+    const [row] = await this.db.query(`SELECT body FROM br_traces WHERE tenant_id = $1 AND id = $2`, [this.tenant, found.id]);
     return row ? cleanRecording(dec<Trace>(row.body)) : null;
   }
 

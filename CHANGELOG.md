@@ -6,10 +6,12 @@
 
 - Jobs now wait for each other, which they did not before. A job holds its slot also while it waits for a model or a tool, so 16 slots in all and two for each tenant mean that eight tenants with long jobs keep the jobs of all others waiting. Set `BYROTE_JOBS_TOTAL` to the tenants you expect to work at once, times `BYROTE_JOBS_PER_TENANT`.
 - To go back to 0.5.0, stop the server with SIGTERM first and let it exit. If it was killed, start it once more and stop it. 0.5.0 does not know a job that waits: it would report one that a killed server left behind with the status `waiting` for good.
+- `byrote server` refuses a compile or a repair that would read more than 100 recordings, or more than 32 MiB of them, the workflow's earlier ones among them. If a workflow of yours has more, set `BYROTE_MAX_RECORDINGS` and `BYROTE_MAX_RECORDINGS_BYTES` higher, or drop some of its recordings. Every repair that passes adds a recording, so a workflow that is repaired unattended reaches the limit by itself, and its repairs are refused from then on. The CLI and `Byrote.open` have no such limit.
 
 ### Security
 
 - One tenant of `byrote server` could slow it down for all the others with jobs. Runs are held to four for each tenant, but compile, verify, repair and code-first jobs were not counted: each request started its work at once. Jobs now have slots of their own, two for each tenant and 16 in all (`BYROTE_JOBS_PER_TENANT`, `BYROTE_JOBS_TOTAL`). The rest wait, up to 20 for each tenant (`BYROTE_JOBS_WAITING`), and past that a request is refused with a 429 and the new code `TOO_MANY_JOBS`. If your platform compiles many workflows of one tenant at once, raise the first number, or expect them to take turns.
+- One small request could hold `byrote server` up for every tenant. `POST /workflows/{name}/compile` read each recording it was given before it answered, on the thread that all tenants share, and read one again each time it was named: a request of 9 kB could name one recording 400 times, and nobody else was served until it had been read 400 times. It now looks at the number and the size of the recordings first, reads none of them before the request is taken on, and none twice. Past a limit it answers 413 with `TOO_LARGE`, and the message names the limit.
 
 ### New
 
@@ -19,6 +21,8 @@
 ### Changed
 
 - A read whose answer could not be checked, because the check ran out of time for instance, ends the run with a new code, `OUTPUT_UNCHECKED`, and no longer with `OUTPUT_DRIFT`. If you act on `OUTPUT_DRIFT`, look at whether you want both. The agent fallback takes over after either. For a write nothing changes: its answer is not checked, and a write that was made counts as made.
+- Recordings are read one at a time, in a compile, a verification, a repair and `GET /workflows/{name}/recordings`, and other tenants' requests are served in between.
+- `compile` reads a recording that is named twice, by its id or by its name, once. That goes for the library and the CLI too. A name that is also the id of another recording now means the id.
 
 ### Fixed
 

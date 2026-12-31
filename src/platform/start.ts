@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { ByroteError } from "../errors.js";
 import { assertSandbox } from "../sandbox/host.js";
 import { DEFAULT_JOBS } from "./jobs.js";
-import { Platform } from "./platform.js";
+import { DEFAULT_RECORDINGS, Platform } from "./platform.js";
 import { createPlatformServer, expireSends } from "./server.js";
 
 /** `byrote server`, from the environment: only BYROTE_API_KEY is required. */
@@ -18,6 +18,7 @@ export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; por
     jobsWaiting: whole(env, "BYROTE_JOBS_WAITING", DEFAULT_JOBS.waiting, 1),
     maxBodyBytes: whole(env, "BYROTE_MAX_BODY_BYTES", undefined, 1), maxOutputBytes: whole(env, "BYROTE_MAX_OUTPUT_BYTES", undefined, 1),
     sendLeaseMs: whole(env, "BYROTE_SEND_LEASE_MS", undefined, 1),
+    recordings: whole(env, "BYROTE_MAX_RECORDINGS", DEFAULT_RECORDINGS.count, 1), recordingBytes: whole(env, "BYROTE_MAX_RECORDINGS_BYTES", DEFAULT_RECORDINGS.bytes, 1),
   };
   if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65_535) throw new ByroteError("CONFIG", `the port must be a number from 0 to 65535, not ${options.port}`);
   // This machine only, unless the operator says otherwise: the image sets 0.0.0.0, where the container is the boundary.
@@ -35,6 +36,7 @@ export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; por
     ...(env.BYROTE_LLM === "callback" || env.BYROTE_LLM === "byrote" ? { llm: env.BYROTE_LLM } : {}),
     concurrency: { perTenant: limits.perTenant!, total: limits.total! },
     jobs: { perTenant: limits.jobsPerTenant!, total: limits.jobsTotal!, waiting: limits.jobsWaiting! },
+    recordings: { count: limits.recordings!, bytes: limits.recordingBytes! },
     onEvent: (tenant, event) => event.type === "error" && options.log?.(`${tenant} error ${[event.workflow, event.message].filter(Boolean).join(" · ")}`),
   });
   const server = createPlatformServer(platform, {

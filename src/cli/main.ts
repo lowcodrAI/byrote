@@ -291,10 +291,17 @@ const commands: Record<string, Command> = {
     }),
   },
   runs: {
-    usage: "runs [workflow]",
+    usage: "runs [workflow] [--json]",
     about: "Recent runs",
-    run: ([workflow]) => withProject(async (project) => {
-      for (const run of await project.store.listRuns(workflow ? { workflow } : {})) {
+    options: { json: { type: "boolean" } },
+    run: ([workflow], flags) => withProject(async (project) => {
+      const runs = await project.store.listRuns(workflow ? { workflow } : {});
+      if (flags.json) {
+        const rows = runs.map(({ id, workflow, version, status, trigger, activeMs, createdAt }) =>
+          ({ id, workflow, version, status, trigger, activeMs, createdAt }));
+        return say(JSON.stringify(rows, null, 2));
+      }
+      for (const run of runs) {
         say(`${status(run)} ${run.id}  ${pad(`${run.workflow} v${run.version}`, 28)} ${pad(run.trigger, 8)} ${pad(ms(run.activeMs), 8)} ${ink.dim(new Date(run.createdAt).toISOString())}`);
       }
     }),

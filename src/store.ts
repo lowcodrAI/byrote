@@ -15,7 +15,8 @@ export interface DraftRow {
   draft: CodeFirstDraft;
   outcome: Json;
   journal: SendEntry[];
-  lease: { holder: string; until: number } | null;
+  /** `waiting`: the send has no slot yet, so no write of it can have left. Its sender takes that off, under the row's lock, before the first one. */
+  lease: { holder: string; until: number; waiting?: boolean } | null;
 }
 
 /** Its writes are still to be sent, with the secrets they hold. */
@@ -754,26 +755,30 @@ export class Store {
   }
 
   /**
-   * Changes a draft under a row lock, only from status `from` and, while it is sending, only for the sender
-   * that holds its lease. False when the draft was not there in that state: two callers cannot both act on it.
+   * Changes a draft under a row lock, only from status `from` (or one of them) and, while it is sending, only for the
+   * sender that holds its lease. False when the draft was not there in that state: two callers cannot both act on it.
    */
-  async changeDraft(id: string, from: string, change: (row: DraftRow) => { status: string; row: DraftRow } | null, holder?: string): Promise<boolean> {
+  async changeDraft(id: string, from: string | string[], change: (row: DraftRow, status: string) => { status: string; row: DraftRow } | null, holder?: string): Promise<boolean> {
     return this.db.tx(async (sql) => {
       await sql.exec(`UPDATE br_recordings SET status = status WHERE tenant_id = $1 AND id = $2`, [this.tenant, id]);
       const [row] = await sql.query(`SELECT status, body FROM br_recordings WHERE tenant_id = $1 AND id = $2`, [this.tenant, id]);
-      if (!row || row.status !== from) return false;
+      if (!row || ![from].flat().includes(String(row.status))) return false;
       const body = dec<Partial<DraftRow>>(row.body);
       if (body.kind !== "code-first") return false;
       const current = draftRow(body);
       if (holder !== undefined && current.lease?.holder !== holder) return false;
-      const next = change(current);
+      const next = change(current, String(row.status));
       if (!next) return false;
       await sql.exec(`UPDATE br_recordings SET status = $3, body = $4 WHERE tenant_id = $1 AND id = $2`, [this.tenant, id, next.status, enc(waits(next.status) ? next.row : cleanDraft(next.row))]);
       return true;
     });
   }
 
-  /** A draft still sending after its sender's lease ran out has no live sender: it becomes failed, never sent again. */
+  /**
+   * A draft still sending after its sender's lease ran out has no live sender: it becomes failed, never sent again.
+   * One that was still waiting for its slot has sent nothing, so it is held again. If that sender lives after all, it
+   * no longer holds the draft, and finds that out before its first write.
+   */
   async expireSending(now: number, outcome: (row: DraftRow) => Json): Promise<string[]> {
     const rows = await this.db.query(`SELECT id, body FROM br_recordings WHERE tenant_id = $1 AND status = 'sending'`, [this.tenant]);
     const expired: string[] = [];
@@ -781,20 +786,27 @@ export class Store {
       const body = draftRow(dec<Partial<DraftRow>>(row.body));
       if (body.kind !== "code-first" || !body.lease || body.lease.until >= now) continue;
       const holder = body.lease.holder;
-      const failed = await this.changeDraft(String(row.id), "sending", (current) => (current.lease && current.lease.until < now
-        ? { status: "failed", row: { ...current, outcome: outcome(current), lease: null } }
-        : null), holder);
-      if (failed) expired.push(String(row.id));
+      const changed = await this.changeDraft(String(row.id), "sending", (current) => {
+        if (!current.lease || current.lease.until >= now) return null;
+        if (current.lease.waiting) return { status: "held", row: { ...current, outcome: null, lease: null } };
+        return { status: "failed", row: { ...current, outcome: outcome(current), lease: null } };
+      }, holder);
+      if (changed) expired.push(String(row.id));
     }
     return expired;
   }
 
-  async createJob(kind: string, request: Json): Promise<string> {
+  /** `waiting`: the job is in line for a slot, and `beginJob` says when it has one. */
+  async createJob(kind: string, request: Json, waiting = false): Promise<string> {
     const id = newId("job");
-    await this.db.exec(`INSERT INTO br_jobs (tenant_id, id, kind, status, request, created_at) VALUES ($1, $2, $3, 'running', $4, $5)`, [
-      this.tenant, id, kind, enc(request), Date.now(),
+    await this.db.exec(`INSERT INTO br_jobs (tenant_id, id, kind, status, request, created_at) VALUES ($1, $2, $3, $4, $5, $6)`, [
+      this.tenant, id, kind, waiting ? "waiting" : "running", enc(request), Date.now(),
     ]);
     return id;
+  }
+
+  async beginJob(id: string): Promise<void> {
+    await this.db.exec(`UPDATE br_jobs SET status = 'running' WHERE tenant_id = $1 AND id = $2 AND status = 'waiting'`, [this.tenant, id]);
   }
 
   async finishJob(id: string, outcome: { result: Json } | { error: SerializedError }): Promise<void> {
@@ -812,10 +824,10 @@ export class Store {
     } : null;
   }
 
-  /** Jobs run in the process that took them. One that was running when its process died will not finish. */
+  /** Jobs run, and wait, in the process that took them. One that had not ended when its process died never will. */
   async abandonJobs(before: number): Promise<number> {
-    return this.db.exec(`UPDATE br_jobs SET status = 'failed', error = $3, ended_at = $2 WHERE tenant_id = $1 AND status = 'running' AND created_at < $2`, [
-      this.tenant, before, enc({ code: "STATE", message: "the server restarted while this job was running: start it again" }),
+    return this.db.exec(`UPDATE br_jobs SET status = 'failed', error = $3, ended_at = $2 WHERE tenant_id = $1 AND status IN ('running', 'waiting') AND created_at < $2`, [
+      this.tenant, before, enc({ code: "STATE", message: "the server restarted before this job had ended: start it again" }),
     ]);
   }
 

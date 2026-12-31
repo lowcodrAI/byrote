@@ -27,6 +27,7 @@ export type ErrorCode =
   | "TOOL_AUTH"
   | "RECORDING_REFUSED"
   | "TOO_LARGE"
+  | "TOO_MANY_JOBS"
   | "UNAUTHORIZED"
   | "FORBIDDEN";
 

@@ -86,7 +86,7 @@ class Event(TypedDict, total=False):
 
 
 class Job(TypedDict, total=False):
-    """Compile, verify, repair and code-first recording run as jobs.
+    """Compile, verify, repair and code-first recording run as jobs. A job stays running until it has ended; waiting says that it is in line for a slot and has not begun.
 
     Required: id, kind, status.
     """
@@ -94,6 +94,7 @@ class Job(TypedDict, total=False):
     id: str
     kind: Literal["compile", "verify", "repair", "code-first", "code-first-send"]
     status: Literal["running", "succeeded", "failed"]
+    waiting: bool
     result: Any
     error: Optional[Dict[str, Any]]
     created_at: int

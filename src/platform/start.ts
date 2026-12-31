@@ -2,6 +2,7 @@ import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { ByroteError } from "../errors.js";
 import { assertSandbox } from "../sandbox/host.js";
+import { DEFAULT_JOBS } from "./jobs.js";
 import { Platform } from "./platform.js";
 import { createPlatformServer, expireSends } from "./server.js";
 
@@ -13,6 +14,8 @@ export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; por
   // A limit that does not parse would turn into NaN, and NaN compares false: the limit would be off. Refuse instead.
   const limits = {
     perTenant: whole(env, "BYROTE_RUNS_PER_TENANT", 4, 1), total: whole(env, "BYROTE_RUNS_TOTAL", 32, 1),
+    jobsPerTenant: whole(env, "BYROTE_JOBS_PER_TENANT", DEFAULT_JOBS.perTenant, 1), jobsTotal: whole(env, "BYROTE_JOBS_TOTAL", DEFAULT_JOBS.total, 1),
+    jobsWaiting: whole(env, "BYROTE_JOBS_WAITING", DEFAULT_JOBS.waiting, 1),
     maxBodyBytes: whole(env, "BYROTE_MAX_BODY_BYTES", undefined, 1), maxOutputBytes: whole(env, "BYROTE_MAX_OUTPUT_BYTES", undefined, 1),
     sendLeaseMs: whole(env, "BYROTE_SEND_LEASE_MS", undefined, 1),
   };
@@ -31,6 +34,7 @@ export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; por
     allowPrivateUrls: env.BYROTE_ALLOW_PRIVATE_URLS === "1",
     ...(env.BYROTE_LLM === "callback" || env.BYROTE_LLM === "byrote" ? { llm: env.BYROTE_LLM } : {}),
     concurrency: { perTenant: limits.perTenant!, total: limits.total! },
+    jobs: { perTenant: limits.jobsPerTenant!, total: limits.jobsTotal!, waiting: limits.jobsWaiting! },
     onEvent: (tenant, event) => event.type === "error" && options.log?.(`${tenant} error ${[event.workflow, event.message].filter(Boolean).join(" · ")}`),
   });
   const server = createPlatformServer(platform, {
@@ -54,7 +58,12 @@ export async function startPlatformServer(options: { env: NodeJS.ProcessEnv; por
   return {
     port, host, platform,
     async close() {
-      await new Promise((done) => server.close(done));
+      const closed = new Promise((done) => server.close(done));
+      // Open requests get a moment to end, and are then cut. One that never ends, which needs no key, would otherwise
+      // keep the platform from closing in the two seconds the CLI gives it, and jobs that wait would not be told.
+      const cut = setTimeout(() => server.closeAllConnections(), 500);
+      await closed;
+      clearTimeout(cut);
       await platform.close();
     },
   };

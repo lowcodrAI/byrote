@@ -29,7 +29,8 @@ describe("byrote server at start", () => {
   });
 
   it.each([
-    ["BYROTE_RUNS_PER_TENANT", "four"], ["BYROTE_RUNS_TOTAL", "0"], ["BYROTE_MAX_BODY_BYTES", "1MB"],
+    ["BYROTE_RUNS_PER_TENANT", "four"], ["BYROTE_RUNS_TOTAL", "0"], ["BYROTE_JOBS_PER_TENANT", "2.5"],
+    ["BYROTE_JOBS_TOTAL", "0"], ["BYROTE_JOBS_WAITING", "many"], ["BYROTE_MAX_BODY_BYTES", "1MB"],
     ["BYROTE_MAX_OUTPUT_BYTES", "-1"], ["BYROTE_SEND_LEASE_MS", "1e3"],
   ])("refuses to start when %s is %j, rather than turn the limit off", async (name, value) => {
     await expect(startPlatformServer({ env: { BYROTE_API_KEY: KEY, [name]: value }, port: 0, root: root() })).rejects.toMatchObject({

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { afterEach, expect } from "vitest";
+import { newId } from "../src/canonical.js";
 import { buildModule, toolTypes } from "../src/compile/bundle.js";
 import { pinTools } from "../src/compile/compile.js";
 import { DEFAULT_LIMITS } from "../src/config.js";
@@ -60,7 +61,7 @@ afterEach(async () => {
 
 export const unique = () => Math.random().toString(36).slice(2, 8);
 
-export async function rig(database: "sqlite" | "postgres", options: { approverKey?: string; concurrency?: { perTenant: number; total: number } } = {}): Promise<Rig> {
+export async function rig(database: "sqlite" | "postgres", options: { approverKey?: string; concurrency?: { perTenant: number; total: number }; jobs?: { perTenant: number; total: number; waiting: number }; sendLeaseMs?: number } = {}): Promise<Rig> {
   const sim = new SimPlatform([SECRET]);
   const url = await sim.listen();
   const root = mkdtempSync(join(tmpdir(), "byrote-platform-"));
@@ -68,9 +69,9 @@ export async function rig(database: "sqlite" | "postgres", options: { approverKe
   const platform = await Platform.open({
     database: file, root,
     callback: { url, secrets: [SECRET] }, provider: stubProvider([]),
-    ...(options.concurrency ? { concurrency: options.concurrency } : {}),
+    ...(options.concurrency ? { concurrency: options.concurrency } : {}), ...(options.jobs ? { jobs: options.jobs } : {}),
   });
-  const server = createPlatformServer(platform, { apiKey: KEY, ...(options.approverKey ? { approverKey: options.approverKey } : {}) });
+  const server = createPlatformServer(platform, { apiKey: KEY, ...(options.approverKey ? { approverKey: options.approverKey } : {}), ...(options.sendLeaseMs ? { sendLeaseMs: options.sendLeaseMs } : {}) });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const made: Rig = {
@@ -161,3 +162,50 @@ export async function runToEnd(r: Rig, tenant: string, body: Json = {}): Promise
   return (await r.until(() => r.api("GET", `/v1/tenants/${tenant}/runs/${started.body.id}`), (run) => ["completed", "failed", "waiting"].includes(run.body.status), "the run")).body;
 }
 
+
+/** Code-first jobs of `tenant` stop at the model's first turn until `release`: a job that keeps its slot, with no load. */
+export async function stall(r: Rig, tenant: string) {
+  expect((await r.api("PUT", `/v1/tenants/${tenant}/config`, { policy: { rules: [{ tool: "*", effect: "allow" }] }, llm: "callback" })).status).toBe(200);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let asked = 0;
+  const answer = r.sim.answer;
+  r.sim.answer = async (envelope) => {
+    const stalls = JSON.stringify(envelope).includes("STALL");
+    if (envelope.tenant !== tenant || (!stalls && envelope.purpose !== "compile")) return answer(envelope);
+    if (stalls) {
+      asked++;
+      await held;
+    }
+    // Ends the job: what it would have made is not what these tests are about.
+    return { content: "not json", model: "sim-model", usage: { input_tokens: 1, output_tokens: 1 } };
+  };
+  const start = () => r.api("POST", `/v1/tenants/${tenant}/code-first`, { name: "stalled", task: "STALL", max_tries: 1 });
+  const job = async (started: { body: { job_id: string } }) => (await r.api("GET", `/v1/tenants/${tenant}/jobs/${started.body.job_id}`)).body;
+  return { start, job, release, asked: () => asked };
+}
+
+/** One more held draft like `like`, without asking the model again. */
+export async function sameDraft(r: Rig, tenant: string, like: string) {
+  const { store } = await r.platform.tenant(tenant);
+  const id = newId("cfd");
+  await store.holdDraft(id, (await store.getDraft(like))!.draft);
+  return { id, send: (body: Json) => r.api("POST", `/v1/tenants/${tenant}/code-first/${id}/send`, body) };
+}
+
+/** A send, of one more draft like `like`, that stops at its first write until `release`. It keeps one of the tenant's send slots, and then writes two rows. */
+export async function stallSend(r: Rig, tenant: string, like: string) {
+  const { id, send } = await sameDraft(r, tenant, like);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let writing = 0;
+  r.sim.intercept = async (call) => {
+    if (call.tenant !== tenant || call.tool !== "sheet.append") return undefined;
+    writing++;
+    await held;
+    return undefined;
+  };
+  const sending = await send({ by: "Grace" });
+  await r.until(async () => writing, (n) => n === 1, "the send to reach its first write");
+  return { id, sending, release };
+}

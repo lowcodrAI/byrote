@@ -1,8 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { Byrote } from "../byrote.js";
 import { DEEPEST, newId, sha256, toJson } from "../canonical.js";
-import { ByroteError, type ErrorCode, type SerializedError } from "../errors.js";
+import { ByroteError, type ErrorCode } from "../errors.js";
 import { ZERO_USAGE } from "../llm/provider.js";
 import { cleanRecording, reasonWithout } from "../record/clean.js";
 import { heldWrites, sendReport, type CodeFirstDraft, type SendEntry } from "../record/code-first.js";
@@ -15,7 +14,7 @@ import type { Approval, Investigation, Json, Run, Step, Trace, Trigger, Verifica
 import { assertTrigger } from "../triggers/check.js";
 import { checkSignature, hookPayload } from "../triggers/webhook.js";
 import { VERSION } from "../version.js";
-import { TENANT_ID, type Platform, type TenantSettings } from "./platform.js";
+import { TENANT_ID, type JobOptions, type JobWork, type Platform, type TenantSettings } from "./platform.js";
 import { Seal, Unopened } from "./seal.js";
 
 export interface ServerOptions {
@@ -41,7 +40,7 @@ type Route = [method: string, pattern: RegExp, handler: Handler, approver: boole
 const APPROVER = true;
 
 const STATUS: Partial<Record<ErrorCode, number>> = {
-  NOT_FOUND: 404, UNAUTHORIZED: 401, FORBIDDEN: 403, TOO_LARGE: 413, STATE: 409,
+  NOT_FOUND: 404, UNAUTHORIZED: 401, FORBIDDEN: 403, TOO_LARGE: 413, STATE: 409, TOO_MANY_JOBS: 429,
   CONFIG: 422, INPUT_INVALID: 422, RECORDING_REFUSED: 422, TOOL_INPUT_INVALID: 422,
 };
 
@@ -163,8 +162,7 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     if (!name || !/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new ByroteError("INPUT_INVALID", "name: lowercase letters, digits and dashes, starting with a letter");
     if (typeof task !== "string" || !task.trim()) throw new ByroteError("INPUT_INVALID", "send { name, task }: task says what the workflow does");
     if (maxTries !== undefined && (!Number.isInteger(maxTries) || maxTries < 1 || maxTries > 12)) throw new ByroteError("INPUT_INVALID", "max_tries: an integer from 1 to 12");
-    const byrote = await project(platform, request);
-    return job(byrote, "code-first", { name }, async () => {
+    return job(platform, request, "code-first", { name }, async (byrote) => {
       // Nobody is there to answer while the module runs, so a read the policy asks about is refused, and the model is told why.
       const draft = await byrote.draftCode({ name, task, ...(maxTries ? { maxTries } : {}), confirm: async () => false });
       const id = newId("cfd");
@@ -187,23 +185,34 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     // Checked before the draft is claimed: found later, the writes would have gone out for a version that cannot be compiled.
     if (trigger != null) assertTrigger(trigger);
     if (!by) throw new ByroteError("INPUT_INVALID", "send { by: <who confirmed the writes> }");
-    const byrote = await project(platform, request);
-    const { store } = byrote;
+    const { store } = await project(platform, request);
     const id = request.params.id!;
+    await expireSends(store);
     const found = await store.getDraft(id);
     if (!found) throw new ByroteError("NOT_FOUND", `there is no code-first draft ${id}`);
     // Claimed before any write leaves, under a lock: a second send of the same draft gets a 409, never a second write.
     // The claim is a lease, renewed while this process sends: a draft whose sender died is failed when next looked at.
     const holder = newId("snd");
-    const lease = () => ({ holder, until: Date.now() + sendLeaseMs });
-    if (!(await store.changeDraft(id, "held", (row) => ({ status: "sending", row: { ...row, outcome: { by }, journal: [], lease: lease() } })))) {
+    const lease = (waiting = false) => ({ holder, until: Date.now() + sendLeaseMs, ...(waiting ? { waiting } : {}) });
+    if (!(await store.changeDraft(id, "held", (row) => ({ status: "sending", row: { ...row, outcome: { by }, journal: [], lease: lease(true) } })))) {
       throw new ByroteError("STATE", `draft ${id} is ${(await store.getDraft(id))?.status ?? found.status}, not held`);
     }
-    const journal = (change: (entries: SendEntry[]) => SendEntry[]) => store.changeDraft(id, "sending", (row) => ({ status: "sending", row: { ...row, journal: change(row.journal), lease: lease() } }), holder);
-    return job(byrote, "code-first-send", { draft_id: id }, async () => {
-      const renew = setInterval(() => void journal((entries) => entries).catch(() => undefined), Math.max(250, Math.floor(sendLeaseMs / 3)));
-      renew.unref();
+    const journal = (change: (entries: SendEntry[]) => SendEntry[]) => store.changeDraft(id, "sending", (row) => ({ status: "sending", row: { ...row, journal: change(row.journal), lease: lease(row.lease?.waiting) } }), holder);
+    // From the claim on, not from the first write: a send that waits for its slot has a live sender too.
+    const renew = setInterval(() => void journal((entries) => entries).catch(() => undefined), Math.max(250, Math.floor(sendLeaseMs / 3)));
+    renew.unref();
+    // A send that never began has written nothing, so the draft is held again and can be sent later.
+    const heldAgain = (row: DraftRow) => ({ status: "held", row: { ...row, outcome: null, lease: null } });
+    const never = async () => {
+      clearInterval(renew);
+      await store.changeDraft(id, "sending", heldAgain, holder);
+    };
+    return job(platform, request, "code-first-send", { draft_id: id }, async (byrote, jobSlot) => {
       try {
+        // The one step between waiting and sending. It and a refusal take the same lock, so one of them comes first and the other finds out.
+        if (!(await store.changeDraft(id, "sending", (row) => ({ status: "sending", row: { ...row, lease: lease() } }), holder))) {
+          throw new ByroteError("STATE", `draft ${id} was refused, or taken back from a sender that gave no sign of life, while its send waited. Nothing was sent`);
+        }
         const { trace, compiled } = await byrote.sendCode(found.draft, {
           ...(trigger ? { trigger } : {}),
           journal: {
@@ -220,6 +229,12 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
             clearInterval(renew);
             await store.changeDraft(id, "sending", (row) => ({ status: "sent", row: { ...row, outcome: { by, trace_id: sent.id }, lease: null } }), holder);
           },
+          // The writes are out. What is left runs modules, and a model if they fail, so it waits its turn like any other job.
+          beforeCompile: async (sent) => {
+            await jobSlot().catch(() => {
+              throw new ByroteError("STATE", `the writes went out, and recording ${sent.id} has them, but the server stopped before it was compiled: compile it from that recording`);
+            });
+          },
         });
         const approvalId = compiled.report.status === "passed" ? await byrote.requestActivation(compiled.version, compiled.report) : null;
         return {
@@ -228,12 +243,12 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
         };
       } catch (error) {
         // Only a failure while sending leaves the draft failed, with what went out. It is never sent again.
-        await store.changeDraft(id, "sending", (row) => ({ status: "failed", row: { ...row, outcome: failedOutcome(row, by, (error as Error).message), lease: null } }), holder);
+        await store.changeDraft(id, "sending", (row) => (row.lease?.waiting ? heldAgain(row) : { status: "failed", row: { ...row, outcome: failedOutcome(row, by, (error as Error).message), lease: null } }), holder);
         throw withoutSecrets(error as Error, found.draft);
       } finally {
         clearInterval(renew);
       }
-    });
+    }, { send: true, never });
   }, APPROVER);
   route("POST", t("/code-first/{id}/refuse"), async (platform, request) => {
     const { by } = (request.body ?? {}) as { by?: string };
@@ -241,7 +256,8 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     const id = request.params.id!;
     const found = await byrote.store.getDraft(id);
     if (!found) throw new ByroteError("NOT_FOUND", `there is no code-first draft ${id}`);
-    if (!(await byrote.store.changeDraft(id, "held", (row) => ({ status: "refused", row: { ...row, outcome: { by: by ?? null } } })))) {
+    // A confirmed send that waits for its slot has written nothing yet, so it can still be taken back.
+    if (!(await byrote.store.changeDraft(id, ["held", "sending"], (row, status) => (status === "held" || row.lease?.waiting ? { status: "refused", row: { ...row, outcome: { by: by ?? null }, lease: null } } : null)))) {
       throw new ByroteError("STATE", `draft ${id} is ${(await byrote.store.getDraft(id))?.status ?? found.status}, not held`);
     }
     return { body: draftOut(id, "refused", (await byrote.store.getDraft(id))!) };
@@ -249,13 +265,13 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
 
   // ── compile and verify, as jobs ──
   route("POST", t("/workflows/{name}/compile"), async (platform, request) => {
-    const byrote = await project(platform, request);
+    const asked = await project(platform, request);
     const { trace_id: traceId, trace_ids: traceIds, only, trigger } = (request.body ?? {}) as { trace_id?: string; trace_ids?: string[]; only?: boolean; trigger?: Trigger };
     const refs = [...(traceId ? [traceId] : []), ...(Array.isArray(traceIds) ? traceIds.map(String) : [])];
     if (refs.length === 0) throw new ByroteError("INPUT_INVALID", "send { trace_id } or { trace_ids }");
     if (trigger != null) assertTrigger(trigger);
-    for (const ref of refs) await byrote.trace(ref);
-    return job(byrote, "compile", { trace_ids: refs }, async () => {
+    for (const ref of refs) await asked.trace(ref);
+    return job(platform, request, "compile", { trace_ids: refs }, async (byrote) => {
       const result = await byrote.compile(refs, { name: request.params.name!, ...(only === true ? { only: true } : {}), ...(trigger ? { trigger } : {}) });
       const approvalId = result.report.status === "passed" ? await byrote.requestActivation(result.version, result.report) : null;
       return {
@@ -265,11 +281,10 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     });
   });
   route("POST", t("/workflows/{name}/versions/{v}/verify"), async (platform, request) => {
-    const byrote = await project(platform, request);
     const version = Number(request.params.v);
     const { live } = (request.body ?? {}) as { live?: boolean };
-    await byrote.version(request.params.name!, version);
-    return job(byrote, "verify", { version }, async () => {
+    await (await project(platform, request)).version(request.params.name!, version);
+    return job(platform, request, "verify", { version }, async (byrote) => {
       const result = await byrote.verify(request.params.name!, { version, live: live === true });
       return { version, verification: result.report.status, approval_id: result.approvalId, coverage: coverageOut(result.report) };
     });
@@ -277,7 +292,9 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
   route("GET", t("/jobs/{id}"), async (platform, request) => {
     const found = await (await project(platform, request)).store.getJob(request.params.id!);
     if (!found) throw new ByroteError("NOT_FOUND", `there is no job ${request.params.id}`);
-    return { body: { id: found.id, kind: found.kind, status: found.status, result: found.result, error: found.error as Json, created_at: found.createdAt, ended_at: found.endedAt } };
+    // A client waits for as long as `status` is "running", so a job in line keeps that, and says the rest in a field of its own.
+    const waiting = found.status === "waiting";
+    return { body: { id: found.id, kind: found.kind, status: waiting ? "running" : found.status, waiting, result: found.result, error: found.error as Json, created_at: found.createdAt, ended_at: found.endedAt } };
   }, APPROVER);
 
   // ── workflows and versions ──
@@ -421,9 +438,8 @@ export function createPlatformServer(platform: Platform, options: ServerOptions)
     body: { items: (await (await project(platform, request)).store.listInvestigations()).map(investigationOut), next_cursor: null },
   }));
   route("POST", t("/investigations/{id}/repair"), async (platform, request) => {
-    const byrote = await project(platform, request);
-    if (!(await byrote.store.getInvestigation(request.params.id!))) throw new ByroteError("NOT_FOUND", `there is no investigation ${request.params.id}`);
-    return job(byrote, "repair", { investigation_id: request.params.id! }, async () => {
+    if (!(await (await project(platform, request)).store.getInvestigation(request.params.id!))) throw new ByroteError("NOT_FOUND", `there is no investigation ${request.params.id}`);
+    return job(platform, request, "repair", { investigation_id: request.params.id! }, async (byrote) => {
       const result = await byrote.repair(request.params.id!);
       return { version: result.version.version, verification: result.report.status, approval_id: result.approvalId };
     });
@@ -503,13 +519,10 @@ async function handle(platform: Platform, routes: Route[], options: ServerOption
   }
 }
 
-async function job(byrote: Byrote, kind: string, request: Json, work: () => Promise<Json>): Promise<{ status: number; body: Json }> {
-  const id = await byrote.store.createJob(kind, request);
-  void work().then(
-    (result) => byrote.store.finishJob(id, { result }),
-    (error: Error) => byrote.store.finishJob(id, { error: { code: error instanceof ByroteError ? error.code : "STATE", message: error.message } as SerializedError }),
-  ).catch(() => undefined);
-  return { status: 202, body: { job_id: id, status: "running" } };
+/** Answers at once: 202 with the job's id. `status` is `running` until a job has ended, and `waiting` says that it has not begun. */
+async function job(platform: Platform, request: Request, kind: string, detail: Json, work: JobWork, options?: JobOptions): Promise<{ status: number; body: Json }> {
+  const { id, waiting } = await platform.job(request.params.tenant!, kind, detail, work, options);
+  return { status: 202, body: { job_id: id, status: "running", waiting } };
 }
 
 function same(given: string, expected: string): boolean {
@@ -565,7 +578,7 @@ async function diffToParent(store: Store, version: WorkflowVersion): Promise<str
 /** A send that stopped, as the draft keeps it: who sent it, why it stopped, and which writes went out. */
 const failedOutcome = (row: DraftRow, by: unknown, error: string): Json => ({ by: (by ?? null) as Json, error, ...(sendReport(row.draft, row.journal) as unknown as Record<string, Json>) });
 
-/** Fails each draft whose sender died while sending: on startup, and whenever a draft is read. */
+/** Fails each draft whose sender died while sending, and holds again one whose send still waited: on startup, and whenever a draft is read or sent. */
 export async function expireSends(store: Store): Promise<void> {
   await store.expireSending(Date.now(), (row) => failedOutcome(row, (row.outcome as { by?: string } | null)?.by, "the sender stopped while sending, so no write was sent again"));
 }
